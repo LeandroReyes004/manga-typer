@@ -1,0 +1,185 @@
+{
+  "id": "webtoon-modern",
+  "name": "Webtoon / Manhwa Moderno",
+  "seriesTitle": "Solo Ascendancy",
+  "description": "Lectura ágil optimizada para pantallas móviles con sans-serif redondeadas, márgenes generosos y SFX limpios.",
+  "sourceLang": "ko",
+  "targetLang": "es",
+  "readingDirection": "ltr",
+  "defaultRole": "dialogue",
+  "glossary": {
+    "黒鉄": "Kurogane",
+    "ハンター": "Cazador"
+  },
+  "updatedAt": "2026-12-15T00:00:00Z",
+  "styles": {
+    "dialogue": {
+      "role": "dialogue",
+      "label": "Diálogo",
+      "font": {
+        "primaryFamily": "Komika Text",
+        "fallbacks": ["Nunito", "sans-serif"],
+        "googleFontName": "Nunito:wght@700;800",
+        "weight": 700,
+        "style": "normal"
+      },
+      "minFontSize": 12,
+      "maxFontSize": 28,
+      "lineHeight": 1.2,
+      "letterSpacing": 0.1,
+      "uppercase": false,
+      "textAlign": "center",
+      "fill": "#18181b",
+      "paddingRatio": 0.15,
+      "preferDiamondShape": true
+    },
+    "shout": {
+      "role": "shout",
+      "label": "Grito",
+      "font": {
+        "primaryFamily": "Bangers",
+        "fallbacks": ["Impact", "sans-serif"],
+        "googleFontName": "Bangers",
+        "weight": 400,
+        "style": "normal"
+      },
+      "minFontSize": 15,
+      "maxFontSize": 46,
+      "lineHeight": 1.08,
+      "letterSpacing": 1.1,
+      "uppercase": true,
+      "textAlign": "center",
+      "fill": "#b91c1c",
+      "strokeColor": "#ffffff",
+      "strokeWidth": 3,
+      "paddingRatio": 0.14,
+      "preferDiamondShape": true
+    },
+    "whisper": {
+      "role": "whisper",
+      "label": "Susurro",
+      "font": {
+        "primaryFamily": "Nunito",
+        "fallbacks": ["sans-serif"],
+        "googleFontName": "Nunito:ital,wght@1,600",
+        "weight": 600,
+        "style": "italic"
+      },
+      "minFontSize": 10,
+      "maxFontSize": 20,
+      "lineHeight": 1.2,
+      "letterSpacing": 0.2,
+      "uppercase": false,
+      "textAlign": "center",
+      "fill": "#52525b",
+      "paddingRatio": 0.18,
+      "preferDiamondShape": true
+    },
+    "thought": {
+      "role": "thought",
+      "label": "Pensamiento",
+      "font": {
+        "primaryFamily": "Nunito",
+        "fallbacks": ["sans-serif"],
+        "googleFontName": "Nunito:ital,wght@1,800",
+        "weight": 800,
+        "style": "italic"
+      },
+      "minFontSize": 16,
+      "maxFontSize": 36,
+      "lineHeight": 1.16,
+      "letterSpacing": 0.15,
+      "uppercase": false,
+      "textAlign": "center",
+      "fill": "#ffffff",
+      "strokeColor": "#0f172a",
+      "strokeWidth": 3,
+      "paddingRatio": 0.07,
+      "preferDiamondShape": false
+    },
+    "narration": {
+      "role": "narration",
+      "label": "Caja de Sistema",
+      "font": {
+        "primaryFamily": "Nunito",
+        "fallbacks": ["sans-serif"],
+        "googleFontName": "Nunito:wght@800",
+        "weight": 800,
+        "style": "normal"
+      },
+      "minFontSize": 12,
+      "maxFontSize": 28,
+      "lineHeight": 1.22,
+      "letterSpacing": 0.2,
+      "uppercase": false,
+      "textAlign": "left",
+      "fill": "#0f172a",
+      "paddingRatio": 0.1,
+      "preferDiamondShape": false
+    },
+    "floating": {
+      "role": "floating",
+      "label": "Texto Flotante / Sin Globo",
+      "font": {
+        "primaryFamily": "Nunito",
+        "fallbacks": ["Comic Neue", "sans-serif"],
+        "googleFontName": "Nunito:wght@800",
+        "weight": 800,
+        "style": "normal"
+      },
+      "minFontSize": 18,
+      "maxFontSize": 54,
+      "lineHeight": 1.12,
+      "letterSpacing": 0.25,
+      "uppercase": false,
+      "textAlign": "center",
+      "fill": "#ffffff",
+      "strokeColor": "#0f172a",
+      "strokeWidth": 3.5,
+      "paddingRatio": 0.05,
+      "preferDiamondShape": false
+    },
+    "sfx": {
+      "role": "sfx",
+      "label": "SFX",
+      "font": {
+        "primaryFamily": "Bangers",
+        "fallbacks": ["Impact", "sans-serif"],
+        "googleFontName": "Bangers",
+        "weight": 400,
+        "style": "normal"
+      },
+      "minFontSize": 18,
+      "maxFontSize": 60,
+      "lineHeight": 1.0,
+      "letterSpacing": 1.6,
+      "uppercase": true,
+      "textAlign": "center",
+      "fill": "#1d4ed8",
+      "strokeColor": "#ffffff",
+      "strokeWidth": 4,
+      "paddingRatio": 0.06,
+      "preferDiamondShape": false
+    },
+    "sign": {
+      "role": "sign",
+      "label": "Cartel",
+      "font": {
+        "primaryFamily": "Nunito",
+        "fallbacks": ["sans-serif"],
+        "googleFontName": "Nunito:wght@800",
+        "weight": 800,
+        "style": "normal"
+      },
+      "minFontSize": 10,
+      "maxFontSize": 28,
+      "lineHeight": 1.12,
+      "letterSpacing": 0.3,
+      "uppercase": true,
+      "textAlign": "center",
+      "fill": "#18181b",
+      "paddingRatio": 0.08,
+      "preferDiamondShape": false
+    }
+  }
+}

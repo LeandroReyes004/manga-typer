@@ -1,0 +1,9 @@
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+pillow>=11.0.0
+numpy>=1.26.0
+pydantic>=2.9.0
+python-dotenv>=1.0.1
+google-genai>=1.5.0
+manga-ocr>=0.1.14
+simple-lama-inpainting>=0.1.2

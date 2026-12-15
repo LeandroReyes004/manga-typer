@@ -1,0 +1,187 @@
+{
+  "id": "shonen-action",
+  "name": "Shōnen Acción Clásico",
+  "seriesTitle": "Kurogane no Yaiba",
+  "description": "Tipografía enérgica de alto contraste inspirada en revistas semanales shōnen, con gritos en Bangers y diálogos en CC Wild Words.",
+  "sourceLang": "ja",
+  "targetLang": "es",
+  "readingDirection": "rtl",
+  "defaultRole": "dialogue",
+  "glossary": {
+    "黒鉄": "Kurogane",
+    "斬鉄・蒼焔閃": "Filo de Hierro: Destello Azul"
+  },
+  "updatedAt": "2026-12-15T00:00:00Z",
+  "styles": {
+    "dialogue": {
+      "role": "dialogue",
+      "label": "Diálogo",
+      "font": {
+        "primaryFamily": "CC Wild Words",
+        "postScriptName": "CCWildWords-Regular",
+        "fallbacks": ["Comic Neue", "Comic Sans MS", "sans-serif"],
+        "googleFontName": "Comic Neue:ital,wght@0,700;1,700",
+        "weight": 700,
+        "style": "normal"
+      },
+      "minFontSize": 11,
+      "maxFontSize": 28,
+      "lineHeight": 1.14,
+      "letterSpacing": 0.2,
+      "uppercase": true,
+      "textAlign": "center",
+      "fill": "#111111",
+      "paddingRatio": 0.13,
+      "preferDiamondShape": true
+    },
+    "shout": {
+      "role": "shout",
+      "label": "Grito / Ataque",
+      "font": {
+        "primaryFamily": "CC Astro City",
+        "postScriptName": "CCAstroCity-Bold",
+        "fallbacks": ["Bangers", "Impact", "sans-serif"],
+        "googleFontName": "Bangers",
+        "weight": 400,
+        "style": "normal"
+      },
+      "minFontSize": 14,
+      "maxFontSize": 44,
+      "lineHeight": 1.05,
+      "letterSpacing": 1.2,
+      "uppercase": true,
+      "textAlign": "center",
+      "fill": "#09090b",
+      "strokeColor": "#ffffff",
+      "strokeWidth": 2.5,
+      "paddingRatio": 0.14,
+      "preferDiamondShape": true
+    },
+    "whisper": {
+      "role": "whisper",
+      "label": "Susurro",
+      "font": {
+        "primaryFamily": "CC Wild Words",
+        "fallbacks": ["Comic Neue", "sans-serif"],
+        "googleFontName": "Comic Neue:ital,wght@0,400;1,400",
+        "weight": 400,
+        "style": "italic"
+      },
+      "minFontSize": 9,
+      "maxFontSize": 19,
+      "lineHeight": 1.18,
+      "letterSpacing": 0.4,
+      "uppercase": false,
+      "textAlign": "center",
+      "fill": "#3f3f46",
+      "paddingRatio": 0.18,
+      "preferDiamondShape": true
+    },
+    "thought": {
+      "role": "thought",
+      "label": "Pensamiento",
+      "font": {
+        "primaryFamily": "Anime Ace 2.0 BB",
+        "fallbacks": ["Comic Neue", "sans-serif"],
+        "googleFontName": "Comic Neue:ital,wght@1,700",
+        "weight": 700,
+        "style": "italic"
+      },
+      "minFontSize": 10,
+      "maxFontSize": 24,
+      "lineHeight": 1.16,
+      "letterSpacing": 0.2,
+      "uppercase": false,
+      "textAlign": "center",
+      "fill": "#18181b",
+      "paddingRatio": 0.15,
+      "preferDiamondShape": true
+    },
+    "narration": {
+      "role": "narration",
+      "label": "Narración / Caja",
+      "font": {
+        "primaryFamily": "SF Cartoonist Hand",
+        "fallbacks": ["Oswald", "Arial Narrow", "sans-serif"],
+        "googleFontName": "Oswald:wght@500;700",
+        "weight": 500,
+        "style": "normal"
+      },
+      "minFontSize": 11,
+      "maxFontSize": 24,
+      "lineHeight": 1.22,
+      "letterSpacing": 0.3,
+      "uppercase": false,
+      "textAlign": "left",
+      "fill": "#111111",
+      "paddingRatio": 0.11,
+      "preferDiamondShape": false
+    },
+    "floating": {
+      "role": "floating",
+      "label": "Texto Flotante / Sin Globo",
+      "font": {
+        "primaryFamily": "CC Wild Words",
+        "fallbacks": ["Comic Neue", "Nunito", "sans-serif"],
+        "googleFontName": "Comic Neue:wght@700",
+        "weight": 700,
+        "style": "normal"
+      },
+      "minFontSize": 18,
+      "maxFontSize": 52,
+      "lineHeight": 1.12,
+      "letterSpacing": 0.3,
+      "uppercase": false,
+      "textAlign": "center",
+      "fill": "#ffffff",
+      "strokeColor": "#09090b",
+      "strokeWidth": 3.5,
+      "paddingRatio": 0.05,
+      "preferDiamondShape": false
+    },
+    "sfx": {
+      "role": "sfx",
+      "label": "SFX / Onomatopeya",
+      "font": {
+        "primaryFamily": "CC Monster Mash",
+        "fallbacks": ["Bangers", "Impact", "sans-serif"],
+        "googleFontName": "Bangers",
+        "weight": 400,
+        "style": "normal"
+      },
+      "minFontSize": 18,
+      "maxFontSize": 64,
+      "lineHeight": 0.98,
+      "letterSpacing": 2,
+      "uppercase": true,
+      "textAlign": "center",
+      "fill": "#111111",
+      "strokeColor": "#ffffff",
+      "strokeWidth": 4,
+      "paddingRatio": 0.05,
+      "preferDiamondShape": false
+    },
+    "sign": {
+      "role": "sign",
+      "label": "Cartel / Rótulo",
+      "font": {
+        "primaryFamily": "Oswald",
+        "fallbacks": ["Arial", "sans-serif"],
+        "googleFontName": "Oswald:wght@600",
+        "weight": 600,
+        "style": "normal"
+      },
+      "minFontSize": 10,
+      "maxFontSize": 30,
+      "lineHeight": 1.1,
+      "letterSpacing": 0.5,
+      "uppercase": true,
+      "textAlign": "center",
+      "fill": "#18181b",
+      "strokeColor": "#ffffff",
+      "strokeWidth": 1.5,
+      "paddingRatio": 0.08,
+      "preferDiamondShape": false
+    }
+  }
+}

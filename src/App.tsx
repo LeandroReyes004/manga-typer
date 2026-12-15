@@ -1,0 +1,1445 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AIPipelineModal } from './components/AIPipelineModal';
+import {
+  EditorToolbar,
+  type ScriptExportFormat,
+  type ScriptExportScope,
+} from './components/EditorToolbar';
+import { InspectorPanel } from './components/InspectorPanel';
+import { LayersPanel } from './components/LayersPanel';
+import { MangaCanvas } from './components/MangaCanvas';
+import { PageNavigatorBar } from './components/PageNavigatorBar';
+import { ProfileManagerModal } from './components/ProfileManagerModal';
+import { ShareTesterModal } from './components/ShareTesterModal';
+import type {
+  CanvasToolMode,
+  IRenderDriver,
+  RenderedBubblePayload,
+  ViewportState,
+} from './core/drivers/render-driver';
+import { autoFitTextToBubble } from './core/engine/auto-fit';
+import {
+  BUILTIN_LAYER_IDS,
+  createCustomLayer,
+  createDefaultLayers,
+  insertCustomLayer,
+  moveLayerOrder,
+  patchLayer,
+  removeCustomLayer,
+  resolveTargetBrushLayer,
+  type CanvasLayer,
+} from './core/types/layers';
+import {
+  resolveBubbleStyle,
+  type BoundingBox,
+  type BrushConfig,
+  type BrushStroke,
+  type BubbleShape,
+  type MangaBubble,
+  type ProjectProfile,
+  type RoleStyleRule,
+  type TextRole,
+} from './core/types/project-profile';
+import {
+  AIPipelineOrchestrator,
+  createDefaultAIConfig,
+  type AIPipelineConfig,
+  type PipelineProgressEvent,
+} from './services/ai-pipeline';
+import { CanvasTextMeasurer } from './services/canvas-measurer';
+import { exportChapterAsZip } from './services/chapter-exporter';
+import {
+  fontResolver,
+  type LocalFontScanResult,
+  type ResolvedFontInfo,
+} from './services/font-resolver';
+import {
+  createDuplicatedProfile,
+  downloadProfileAsJson,
+  hydratePersistedCustomFonts,
+  loadPersistedActiveProfileId,
+  loadPersistedProfiles,
+  parseProfileJsonFile,
+  savePersistedActiveProfileId,
+  savePersistedProfiles,
+} from './services/profile-storage';
+import {
+  createChapterPage,
+  exportChapterProjectFile,
+  importChapterProjectFile,
+  loadActiveChapterFromIdb,
+  saveActiveChapterToIdb,
+  sortFilesNaturally,
+  type ChapterPage,
+  type ChapterProjectSession,
+} from './services/project-session-storage';
+import { generateSampleMangaPage } from './services/sample-manga-page';
+import {
+  applyImportedScriptToPages,
+  buildTranslationScriptCsv,
+  buildTranslationScriptText,
+  downloadTextArtifact,
+  parseImportedScript,
+} from './services/script-exporter';
+import {
+  decodeTesterHashFromUrl,
+  parseTesterKeyFile,
+  type TesterSharePayload,
+} from './services/tester-share';
+
+function loadImageElement(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('No se pudo cargar la imagen.'));
+    img.src = src;
+  });
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error(`No se pudo leer ${file.name}`));
+    reader.readAsDataURL(file);
+  });
+}
+
+export function App() {
+  const [profiles, setProfiles] = useState<ProjectProfile[]>(() => loadPersistedProfiles());
+  const [activeProfileId, setActiveProfileId] = useState<string>(() =>
+    loadPersistedActiveProfileId(loadPersistedProfiles()),
+  );
+
+  // Multi-page chapter state
+  const [pages, setPages] = useState<ChapterPage[]>([]);
+  const [activePageIndex, setActivePageIndex] = useState<number>(0);
+  const [baseImage, setBaseImage] = useState<HTMLImageElement | null>(null);
+  const [inpaintedImage, setInpaintedImage] = useState<HTMLImageElement | null>(null);
+  const [sessionHydrated, setSessionHydrated] = useState<boolean>(false);
+  const [sessionSavedAt, setSessionSavedAt] = useState<string | null>(null);
+
+  const [selectedBubbleId, setSelectedBubbleId] = useState<string | null>(null);
+  const [toolMode, setToolMode] = useState<CanvasToolMode>('select');
+  const [autoOcrOnDraw, setAutoOcrOnDraw] = useState<boolean>(true);
+  const [defaultDrawShape, setDefaultDrawShape] = useState<BubbleShape>('ellipse');
+
+  const [brushConfig, setBrushConfig] = useState<BrushConfig>({
+    mode: 'white',
+    size: 24,
+    opacity: 1,
+    screentoneSpacing: 8,
+  });
+
+  const [viewport, setViewport] = useState<ViewportState>({
+    scale: 1,
+    offsetX: 0,
+    offsetY: 0,
+  });
+
+  const [resolvedFonts, setResolvedFonts] = useState<Record<TextRole, ResolvedFontInfo> | null>(
+    null,
+  );
+  const [localFontScan, setLocalFontScan] = useState<LocalFontScanResult | null>(null);
+  const [customFontVersion, setCustomFontVersion] = useState(0);
+  const [fontRevision, setFontRevision] = useState(0);
+
+  const [aiConfig, setAiConfig] = useState<AIPipelineConfig>(() => createDefaultAIConfig());
+  const [aiModalOpen, setAiModalOpen] = useState(false);
+  const [shareTesterOpen, setShareTesterOpen] = useState(false);
+  const [profileModalState, setProfileModalState] = useState<{
+    open: boolean;
+    mode: 'create' | 'edit';
+  }>({ open: false, mode: 'edit' });
+  const [pipelineProgress, setPipelineProgress] = useState<PipelineProgressEvent | null>(null);
+  const [isExportingZip, setIsExportingZip] = useState(false);
+  const [toast, setToast] = useState<{ type: 'info' | 'error'; text: string } | null>(null);
+
+  const driverRef = useRef<IRenderDriver | null>(null);
+  const measurerRef = useRef<CanvasTextMeasurer>(new CanvasTextMeasurer());
+  const orchestratorRef = useRef<AIPipelineOrchestrator>(
+    new AIPipelineOrchestrator(createDefaultAIConfig()),
+  );
+  const activeAutoOcrJobsRef = useRef<number>(0);
+
+  // Derived active page state
+  const activePage = pages[activePageIndex] ?? null;
+  const bubbles = activePage?.balloons ?? [];
+  const layers = activePage?.layers ?? createDefaultLayers();
+  const activeLayerId = activePage?.activeLayerId ?? BUILTIN_LAYER_IDS.defaultBrush;
+  const isSamplePage = Boolean(activePage?.isSamplePage);
+  const baseImageDataUrl = activePage?.rawImage ?? '';
+
+  const targetBrushLayer = useMemo(
+    () => resolveTargetBrushLayer(layers, activeLayerId),
+    [layers, activeLayerId],
+  );
+
+  const activeProfile = useMemo(
+    () => profiles.find((p) => p.id === activeProfileId) ?? profiles[0],
+    [profiles, activeProfileId],
+  );
+
+  const showToast = useCallback((text: string, type: 'info' | 'error' = 'info') => {
+    setToast({ text, type });
+    window.setTimeout(() => {
+      setToast((prev) => (prev?.text === text ? null : prev));
+    }, 3800);
+  }, []);
+
+  // Helper to immutably update the active page (or a specific page by ID)
+  const updatePageById = useCallback(
+    (pageId: string, updater: (page: ChapterPage) => ChapterPage) => {
+      setPages((prev) => prev.map((p) => (p.id === pageId ? updater(p) : p)));
+    },
+    [],
+  );
+
+  const updateActivePage = useCallback(
+    (updater: (page: ChapterPage) => ChapterPage) => {
+      setPages((prev) =>
+        prev.map((p, idx) => (idx === activePageIndex ? updater(p) : p)),
+      );
+    },
+    [activePageIndex],
+  );
+
+  // Keep orchestrator config synchronized
+  useEffect(() => {
+    orchestratorRef.current.updateConfig(aiConfig);
+  }, [aiConfig]);
+
+  useEffect(() => {
+    return () => {
+      orchestratorRef.current.releaseLocalOcrMemory();
+    };
+  }, []);
+
+  useEffect(() => {
+    savePersistedProfiles(profiles);
+  }, [profiles]);
+
+  useEffect(() => {
+    savePersistedActiveProfileId(activeProfileId);
+  }, [activeProfileId]);
+
+  const handleLoadSamplePage = useCallback(async () => {
+    const sample = generateSampleMangaPage(960, 1360);
+    const demoPage = createChapterPage('demo-manga-01.png', sample.dataUrl, {
+      isSamplePage: true,
+    });
+    setPages([demoPage]);
+    setActivePageIndex(0);
+    setSelectedBubbleId(null);
+    showToast('Página de ejemplo japonesa cargada. Pulsa "Pipeline IA" para maquetarla.');
+  }, [showToast]);
+
+  const applyRestoredChapter = useCallback(
+    (session: ChapterProjectSession, toastMsg?: string) => {
+      if (session.profileSnapshot) {
+        const snap = session.profileSnapshot;
+        setProfiles((prev) =>
+          prev.some((p) => p.id === snap.id)
+            ? prev.map((p) => (p.id === snap.id ? snap : p))
+            : [...prev, snap],
+        );
+      }
+      if (session.profileId) {
+        setActiveProfileId(session.profileId);
+      }
+
+      setPages(session.pages);
+      const safeIdx = Math.max(0, Math.min(session.pages.length - 1, session.activePageIndex));
+      setActivePageIndex(safeIdx);
+      setSelectedBubbleId(session.pages[safeIdx]?.balloons[0]?.id ?? null);
+      if (toastMsg) showToast(toastMsg);
+    },
+    [showToast],
+  );
+
+  const applyTesterConfigPayload = useCallback(
+    (payload: TesterSharePayload, sourceLabel: string) => {
+      const nextPatch: Partial<AIPipelineConfig> = {
+        mode: 'browser-hybrid',
+        cloudProvider: payload.cloudProvider,
+        hybridOcrEngine: payload.hybridOcrEngine,
+        nvidiaModel: payload.nvidiaModel,
+        sourceLang: payload.sourceLang,
+        targetLang: payload.targetLang,
+        ...(payload.geminiApiKey !== undefined ? { geminiApiKey: payload.geminiApiKey } : {}),
+        ...(payload.nvidiaApiKey !== undefined ? { nvidiaApiKey: payload.nvidiaApiKey } : {}),
+        ...(payload.nvidiaCustomModel !== undefined
+          ? { nvidiaCustomModel: payload.nvidiaCustomModel }
+          : {}),
+        ...(payload.nvidiaProxyUrl !== undefined
+          ? { nvidiaProxyUrl: payload.nvidiaProxyUrl }
+          : {}),
+      };
+
+      setAiConfig((prev) => {
+        const merged = { ...prev, ...nextPatch };
+        orchestratorRef.current.updateConfig(merged);
+        return merged;
+      });
+
+      if (payload.profile) {
+        const importedProfile = payload.profile;
+        setProfiles((prev) =>
+          prev.some((p) => p.id === importedProfile.id)
+            ? prev.map((p) => (p.id === importedProfile.id ? importedProfile : p))
+            : [...prev, importedProfile],
+        );
+        setActiveProfileId(importedProfile.id);
+      }
+
+      showToast(`Acceso Tester aplicado desde ${sourceLabel}. ¡Listo para usar!`);
+    },
+    [showToast],
+  );
+
+  // Auto-apply #tester=... URL hash on startup and immediately scrub the hash from the address bar
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.location.hash) return;
+    const decoded = decodeTesterHashFromUrl(window.location.hash);
+    if (!decoded) return;
+
+    window.history.replaceState(
+      null,
+      '',
+      `${window.location.pathname}${window.location.search}`,
+    );
+
+    if (decoded.ok) {
+      applyTesterConfigPayload(decoded.payload, 'enlace #tester');
+    } else {
+      showToast(decoded.error, 'error');
+    }
+  }, [applyTesterConfigPayload, showToast]);
+
+  const handleImportTesterFile = useCallback(
+    async (file: File) => {
+      const parsed = await parseTesterKeyFile(file);
+      if (!parsed.ok) {
+        showToast(parsed.error, 'error');
+        return;
+      }
+      applyTesterConfigPayload(parsed.payload, file.name);
+    },
+    [applyTesterConfigPayload, showToast],
+  );
+
+  const handleExportScript = useCallback(
+    (format: ScriptExportFormat, scope: ScriptExportScope) => {
+      if (pages.length === 0) return;
+      const targetPages = scope === 'page' && activePage ? [activePage] : pages;
+      const pageOffset = scope === 'page' ? activePageIndex : 0;
+      const stem = (
+        scope === 'page' && activePage
+          ? activePage.fileName.replace(/\.[^.]+$/, '')
+          : activeProfile.seriesTitle || activeProfile.id
+      )
+        .toLowerCase()
+        .replace(/[^a-z0-9-_]+/g, '-');
+
+      if (format === 'csv') {
+        const csv = buildTranslationScriptCsv(targetPages, activeProfile, pageOffset);
+        downloadTextArtifact(csv, `${stem}-traduccion.csv`, 'text/csv;charset=utf-8');
+        showToast(
+          `Tabla CSV (UTF-8 Excel) exportada (${scope === 'page' ? 'página actual' : `${pages.length} págs.`}).`,
+        );
+        return;
+      }
+
+      const txt = buildTranslationScriptText(targetPages, activeProfile, pageOffset);
+      const ext = format === 'md' ? 'md' : 'txt';
+      downloadTextArtifact(
+        txt,
+        `${stem}-guion.${ext}`,
+        format === 'md' ? 'text/markdown;charset=utf-8' : 'text/plain;charset=utf-8',
+      );
+      showToast(
+        `Guion .${ext.toUpperCase()} exportado (${scope === 'page' ? 'página actual' : `${pages.length} págs.`}).`,
+      );
+    },
+    [pages, activePage, activePageIndex, activeProfile, showToast],
+  );
+
+  const handleImportScript = useCallback(
+    async (file: File) => {
+      try {
+        const content = await file.text();
+        const entries = parseImportedScript(content, file.name, activeProfile);
+        if (entries.length === 0) {
+          showToast(
+            'No se encontraron líneas traducidas válidas en el archivo (verifica el formato TXT/CSV).',
+            'error',
+          );
+          return;
+        }
+        const applied = applyImportedScriptToPages(pages, entries);
+        setPages(applied.pages);
+        showToast(
+          `Guion importado: ${applied.updatedCount} globos actualizados${
+            applied.skippedCount > 0 ? ` (${applied.skippedCount} omitidos)` : ''
+          }.`,
+        );
+      } catch {
+        showToast('Error al leer el archivo de guion.', 'error');
+      }
+    },
+    [activeProfile, pages, showToast],
+  );
+
+  // Startup: hydrate uploaded custom fonts + saved multi-page chapter from IndexedDB
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      await hydratePersistedCustomFonts();
+      if (!cancelled) setCustomFontVersion((v) => v + 1);
+
+      const saved = await loadActiveChapterFromIdb();
+      if (cancelled) return;
+      if (saved && saved.pages.length > 0 && saved.pages[0].rawImage) {
+        applyRestoredChapter(
+          saved,
+          `Capítulo restaurado desde IndexedDB (${saved.pages.length} ${
+            saved.pages.length === 1 ? 'página' : 'páginas'
+          }).`,
+        );
+        setSessionHydrated(true);
+        return;
+      }
+
+      await handleLoadSamplePage();
+      if (!cancelled) setSessionHydrated(true);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [applyRestoredChapter, handleLoadSamplePage]);
+
+  // Load HTMLImageElement whenever the active page's rawImage changes
+  useEffect(() => {
+    const rawSrc = activePage?.rawImage;
+    if (!rawSrc) {
+      setBaseImage(null);
+      return;
+    }
+    let cancelled = false;
+    void loadImageElement(rawSrc)
+      .then((img) => {
+        if (!cancelled) setBaseImage(img);
+      })
+      .catch(() => {
+        if (!cancelled) setBaseImage(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activePage?.id, activePage?.rawImage]);
+
+  // Load HTMLImageElement whenever the active page's inpaintedImage changes
+  useEffect(() => {
+    const inpSrc = activePage?.inpaintedImage;
+    if (!inpSrc) {
+      setInpaintedImage(null);
+      return;
+    }
+    let cancelled = false;
+    void loadImageElement(inpSrc)
+      .then((img) => {
+        if (!cancelled) setInpaintedImage(img);
+      })
+      .catch(() => {
+        if (!cancelled) setInpaintedImage(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activePage?.id, activePage?.inpaintedImage]);
+
+  // Auto-save full multi-page chapter to IndexedDB (debounced)
+  useEffect(() => {
+    if (!sessionHydrated || pages.length === 0) return;
+    const timer = window.setTimeout(() => {
+      const now = new Date().toISOString();
+      const snapshot: ChapterProjectSession = {
+        version: 2,
+        savedAt: now,
+        chapterTitle: activeProfile.seriesTitle,
+        profileId: activeProfile.id,
+        profileSnapshot: activeProfile,
+        activePageIndex,
+        pages,
+      };
+      void saveActiveChapterToIdb(snapshot).then(() => {
+        setSessionSavedAt(new Date(now).toLocaleTimeString());
+      });
+    }, 650);
+
+    return () => window.clearTimeout(timer);
+  }, [sessionHydrated, activeProfile, activePageIndex, pages]);
+
+  // Resolve fonts whenever active profile or custom fonts change
+  useEffect(() => {
+    let cancelled = false;
+    void fontResolver.resolveProfileFonts(activeProfile).then((resolved) => {
+      if (cancelled) return;
+      setResolvedFonts(resolved);
+      measurerRef.current.clearCache();
+      setFontRevision((v) => v + 1);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeProfile, localFontScan, customFontVersion]);
+
+  // Dynamic layer operations
+  const handleSelectLayer = useCallback(
+    (layerId: string) => {
+      updateActivePage((page) => ({ ...page, activeLayerId: layerId }));
+    },
+    [updateActivePage],
+  );
+
+  const handleAddLayer = useCallback(
+    (kind: 'brush' | 'free-text') => {
+      updateActivePage((page) => {
+        const created = createCustomLayer(kind, page.layers);
+        const nextLayers = insertCustomLayer(page.layers, created);
+        return { ...page, layers: nextLayers, activeLayerId: created.id };
+      });
+      if (kind === 'brush') {
+        setToolMode('brush');
+      }
+      showToast(
+        kind === 'brush'
+          ? 'Nueva capa Pincel / Redraw creada y seleccionada.'
+          : 'Nueva capa Texto Libre / SFX creada. Los globos nuevos se añadirán aquí.',
+      );
+    },
+    [updateActivePage, showToast],
+  );
+
+  const handleDeleteLayer = useCallback(
+    (layerId: string) => {
+      updateActivePage((page) => {
+        const nextLayers = removeCustomLayer(page.layers, layerId);
+        // Reassign any bubbles that lived on a deleted custom text layer back to default typesetting
+        const nextBalloons = page.balloons.map((b) =>
+          b.layerId === layerId ? { ...b, layerId: undefined } : b,
+        );
+        const nextActive =
+          page.activeLayerId === layerId
+            ? nextLayers[nextLayers.length - 1]?.id ?? BUILTIN_LAYER_IDS.typesetting
+            : page.activeLayerId;
+        return {
+          ...page,
+          layers: nextLayers,
+          balloons: nextBalloons,
+          activeLayerId: nextActive,
+        };
+      });
+    },
+    [updateActivePage],
+  );
+
+  const handleMoveLayer = useCallback(
+    (layerId: string, direction: 'up' | 'down') => {
+      updateActivePage((page) => ({
+        ...page,
+        layers: moveLayerOrder(page.layers, layerId, direction),
+      }));
+    },
+    [updateActivePage],
+  );
+
+  const handleUpdateLayer = useCallback(
+    (
+      layerId: string,
+      patch: Partial<Omit<CanvasLayer, 'id' | 'kind' | 'builtIn'>>,
+    ) => {
+      updateActivePage((page) => ({
+        ...page,
+        layers: patchLayer(page.layers, layerId, patch),
+      }));
+    },
+    [updateActivePage],
+  );
+
+  // Brush stroke actions scoped to the active brush layer
+  const handleAddBrushStroke = useCallback(
+    (stroke: BrushStroke, layerId: string) => {
+      updateActivePage((page) => ({
+        ...page,
+        layers: page.layers.map((l) =>
+          l.id === layerId && l.kind === 'brush'
+            ? { ...l, strokes: [...(l.strokes ?? []), stroke] }
+            : l,
+        ),
+      }));
+    },
+    [updateActivePage],
+  );
+
+  const handleUndoBrushStroke = useCallback(() => {
+    updateActivePage((page) => {
+      const target = resolveTargetBrushLayer(page.layers, page.activeLayerId);
+      if (!target || target.locked || !target.strokes?.length) return page;
+      return {
+        ...page,
+        layers: page.layers.map((l) =>
+          l.id === target.id ? { ...l, strokes: (l.strokes ?? []).slice(0, -1) } : l,
+        ),
+      };
+    });
+  }, [updateActivePage]);
+
+  const handleClearBrushStrokes = useCallback(() => {
+    updateActivePage((page) => {
+      const target = resolveTargetBrushLayer(page.layers, page.activeLayerId);
+      if (!target || target.locked) return page;
+      return {
+        ...page,
+        layers: page.layers.map((l) => (l.id === target.id ? { ...l, strokes: [] } : l)),
+      };
+    });
+    showToast('Trazos limpiados en la capa Pincel activa.');
+  }, [updateActivePage, showToast]);
+
+  const handleBrushBlockedByLock = useCallback(
+    (layerName: string) => {
+      showToast(`No se puede pintar: la capa "${layerName}" está bloqueada u oculta.`, 'error');
+    },
+    [showToast],
+  );
+
+  const handleChangeBrushConfig = useCallback((patch: Partial<BrushConfig>) => {
+    setBrushConfig((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  // Multi-page navigation
+  const handleSelectPage = useCallback(
+    (nextIndex: number) => {
+      if (nextIndex < 0 || nextIndex >= pages.length) return;
+      setActivePageIndex(nextIndex);
+      setSelectedBubbleId(null);
+    },
+    [pages.length],
+  );
+
+  const handleRemovePage = useCallback(
+    (index: number) => {
+      if (pages.length <= 1) return;
+      setPages((prev) => prev.filter((_, idx) => idx !== index));
+      setActivePageIndex((curr) => {
+        if (curr > index) return curr - 1;
+        if (curr >= pages.length - 1) return Math.max(0, pages.length - 2);
+        return curr;
+      });
+      setSelectedBubbleId(null);
+    },
+    [pages.length],
+  );
+
+  // Batch upload (replace chapter when uploading via toolbar Subir / Drag-Drop, or append via + Páginas)
+  const handleUploadBatchImages = useCallback(
+    async (files: File[], mode: 'replace' | 'append') => {
+      const imageFiles = sortFilesNaturally(
+        files.filter((f) => f.type.startsWith('image/')),
+      );
+      if (imageFiles.length === 0) {
+        showToast('No se encontraron archivos de imagen válidos.', 'error');
+        return;
+      }
+
+      try {
+        const newPages: ChapterPage[] = [];
+        for (const file of imageFiles) {
+          const dataUrl = await readFileAsDataUrl(file);
+          newPages.push(createChapterPage(file.name, dataUrl, { isSamplePage: false }));
+        }
+
+        if (mode === 'replace') {
+          setPages(newPages);
+          setActivePageIndex(0);
+          setSelectedBubbleId(null);
+          setToolMode('draw-bubble');
+          showToast(
+            newPages.length === 1
+              ? `Página "${newPages[0].fileName}" cargada. Encierra los globos con Nuevo Globo (N).`
+              : `Capítulo cargado con ${newPages.length} páginas ordenadas (${newPages[0].fileName} … ${newPages[newPages.length - 1].fileName}).`,
+          );
+        } else {
+          setPages((prev) => {
+            const startIndex = prev.length;
+            setActivePageIndex(startIndex);
+            return [...prev, ...newPages];
+          });
+          setSelectedBubbleId(null);
+          showToast(`Se añadieron ${newPages.length} páginas al capítulo.`);
+        }
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'Error al cargar las imágenes seleccionadas.',
+          'error',
+        );
+      }
+    },
+    [showToast],
+  );
+
+  // Keyboard shortcuts (V/Esc=select, N/B=draw-bubble, P=brush, H=pan, PageUp/PageDown=pages, Ctrl+Z=undo, Delete=remove bubble)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inEditable =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT');
+      if (inEditable) return;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        handleUndoBrushStroke();
+        return;
+      }
+
+      if (e.key === 'PageUp') {
+        e.preventDefault();
+        setActivePageIndex((idx) => Math.max(0, idx - 1));
+        setSelectedBubbleId(null);
+        return;
+      }
+      if (e.key === 'PageDown') {
+        e.preventDefault();
+        setActivePageIndex((idx) => Math.min(Math.max(0, pages.length - 1), idx + 1));
+        setSelectedBubbleId(null);
+        return;
+      }
+
+      const key = e.key.toLowerCase();
+      if (key === 'v' || key === 'escape') setToolMode('select');
+      else if (key === 'n' || key === 'b') setToolMode('draw-bubble');
+      else if (key === 'p') setToolMode('brush');
+      else if (key === 'h') setToolMode('pan');
+      else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedBubbleId) {
+        updateActivePage((page) => ({
+          ...page,
+          balloons: page.balloons.filter((b) => b.id !== selectedBubbleId),
+        }));
+        setSelectedBubbleId(null);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedBubbleId, pages.length, handleUndoBrushStroke, updateActivePage]);
+
+  // Run pure core auto-fit engine across active page's bubbles
+  const renderedBubbles: RenderedBubblePayload[] = useMemo(() => {
+    void fontRevision;
+    const measurer = measurerRef.current;
+
+    return bubbles.map((bubble) => {
+      const style = resolveBubbleStyle(activeProfile, bubble);
+      const resolvedFamily =
+        resolvedFonts?.[bubble.role]?.resolvedFamily ?? style.font.primaryFamily;
+
+      const layout = autoFitTextToBubble(bubble, style, measurer, {
+        resolvedFontFamily: resolvedFamily,
+      });
+
+      return {
+        bubble,
+        style,
+        resolvedFontFamily: resolvedFamily,
+        layout,
+        paintFallbackCleanFill:
+          !inpaintedImage &&
+          bubble.role !== 'floating' &&
+          bubble.role !== 'sfx' &&
+          Boolean(bubble.translatedText.trim()),
+      };
+    });
+  }, [bubbles, activeProfile, resolvedFonts, inpaintedImage, fontRevision]);
+
+  const selectedPayload = useMemo(
+    () => renderedBubbles.find((r) => r.bubble.id === selectedBubbleId) ?? null,
+    [renderedBubbles, selectedBubbleId],
+  );
+
+  const handleDriverReady = useCallback((driver: IRenderDriver) => {
+    driverRef.current = driver;
+  }, []);
+
+  const handleUpdateBubbleBox = useCallback(
+    (id: string, nextBox: BoundingBox) => {
+      updateActivePage((page) => ({
+        ...page,
+        balloons: page.balloons.map((b) => (b.id === id ? { ...b, bbox: nextBox } : b)),
+      }));
+    },
+    [updateActivePage],
+  );
+
+  const handleCreateBubbleBox = useCallback(
+    (box: BoundingBox) => {
+      if (!activePage) return;
+      const pageId = activePage.id;
+      const activeLayerSpec = activePage.layers.find((l) => l.id === activePage.activeLayerId);
+      const isFreeTextLayer = activeLayerSpec?.kind === 'free-text';
+
+      const id = `bubble-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+      const created: MangaBubble = {
+        id,
+        bbox: box,
+        shape: isFreeTextLayer ? 'rectangle' : defaultDrawShape,
+        role: isFreeTextLayer ? 'sfx' : activeProfile.defaultRole,
+        layerId: isFreeTextLayer ? activeLayerSpec.id : undefined,
+        sourceText: autoOcrOnDraw ? 'Leyendo OCR...' : '',
+        translatedText: isFreeTextLayer && !autoOcrOnDraw ? '¡SFX!' : '',
+        visible: true,
+      };
+
+      updatePageById(pageId, (page) => ({
+        ...page,
+        balloons: [...page.balloons, created],
+      }));
+      setSelectedBubbleId(id);
+
+      if (autoOcrOnDraw && baseImage && baseImageDataUrl) {
+        void (async () => {
+          activeAutoOcrJobsRef.current += 1;
+          let resolvedSourceText = '';
+          try {
+            setPipelineProgress({
+              stage: 'ocr',
+              message: 'Auto-OCR leyendo nuevo globo...',
+              percent: 25,
+            });
+            const result = await orchestratorRef.current.runSingleBubbleAutoOcr(
+              baseImage,
+              baseImageDataUrl,
+              created,
+              activeProfile,
+              (ev) => {
+                if (ev.stage !== 'complete') {
+                  setPipelineProgress(ev);
+                }
+              },
+            );
+            resolvedSourceText = result.sourceText;
+            updatePageById(pageId, (page) => ({
+              ...page,
+              balloons: page.balloons.map((b) =>
+                b.id !== id
+                  ? b
+                  : {
+                      ...b,
+                      sourceText: result.sourceText || '',
+                      translatedText: result.translatedText ?? b.translatedText,
+                      role: result.role ?? b.role,
+                      confidence: result.confidence ?? b.confidence,
+                    },
+              ),
+            }));
+          } catch (err) {
+            const shortReason =
+              err instanceof Error ? err.message.slice(0, 90) : 'Error de red / timeout';
+            updatePageById(pageId, (page) => ({
+              ...page,
+              balloons: page.balloons.map((b) =>
+                b.id === id ? { ...b, sourceText: `[Reintentar OCR: ${shortReason}]` } : b,
+              ),
+            }));
+            showToast(`Auto-OCR: ${shortReason}`, 'error');
+          } finally {
+            // Guarantee bubble never stays frozen on "Leyendo OCR..."
+            if (!resolvedSourceText) {
+              updatePageById(pageId, (page) => ({
+                ...page,
+                balloons: page.balloons.map((b) =>
+                  b.id === id && b.sourceText === 'Leyendo OCR...'
+                    ? { ...b, sourceText: '' }
+                    : b,
+                ),
+              }));
+            }
+            activeAutoOcrJobsRef.current = Math.max(0, activeAutoOcrJobsRef.current - 1);
+            if (activeAutoOcrJobsRef.current === 0) {
+              setPipelineProgress(null);
+            }
+          }
+        })();
+      }
+    },
+    [
+      activePage,
+      activeProfile,
+      autoOcrOnDraw,
+      baseImage,
+      baseImageDataUrl,
+      defaultDrawShape,
+      showToast,
+      updatePageById,
+    ],
+  );
+
+  const handleAddQuickBubble = useCallback(() => {
+    const w = baseImage?.naturalWidth ?? 960;
+    const h = baseImage?.naturalHeight ?? 1360;
+    handleCreateBubbleBox({
+      x: Math.round(w * 0.34),
+      y: Math.round(h * 0.38),
+      width: 240,
+      height: 170,
+    });
+  }, [baseImage, handleCreateBubbleBox]);
+
+  const handleUpdateBubble = useCallback(
+    (id: string, patch: Partial<MangaBubble>) => {
+      updateActivePage((page) => ({
+        ...page,
+        balloons: page.balloons.map((b) => (b.id === id ? { ...b, ...patch } : b)),
+      }));
+    },
+    [updateActivePage],
+  );
+
+  const handleToggleBubbleVisible = useCallback(
+    (id: string) => {
+      updateActivePage((page) => ({
+        ...page,
+        balloons: page.balloons.map((b) =>
+          b.id === id ? { ...b, visible: b.visible === false } : b,
+        ),
+      }));
+    },
+    [updateActivePage],
+  );
+
+  const handleToggleBubbleLocked = useCallback(
+    (id: string) => {
+      updateActivePage((page) => ({
+        ...page,
+        balloons: page.balloons.map((b) => (b.id === id ? { ...b, locked: !b.locked } : b)),
+      }));
+    },
+    [updateActivePage],
+  );
+
+  const handleDeleteBubble = useCallback(
+    (id: string) => {
+      updateActivePage((page) => ({
+        ...page,
+        balloons: page.balloons.filter((b) => b.id !== id),
+      }));
+      setSelectedBubbleId((curr) => (curr === id ? null : curr));
+    },
+    [updateActivePage],
+  );
+
+  // Fonts & Profiles
+  const handleScanLocalFonts = useCallback(async () => {
+    const result = await fontResolver.scanLocalFonts();
+    setLocalFontScan(result);
+    if (result.granted) {
+      showToast(`Se detectaron ${result.count} familias de fuentes locales.`);
+    } else if (result.error) {
+      showToast(result.error, 'error');
+    }
+  }, [showToast]);
+
+  const handleUpdateProfileStyle = useCallback(
+    (role: TextRole, patch: Partial<RoleStyleRule>) => {
+      setProfiles((prev) =>
+        prev.map((profile) =>
+          profile.id !== activeProfile.id
+            ? profile
+            : {
+                ...profile,
+                updatedAt: new Date().toISOString(),
+                styles: {
+                  ...profile.styles,
+                  [role]: { ...profile.styles[role], ...patch },
+                },
+              },
+        ),
+      );
+    },
+    [activeProfile.id],
+  );
+
+  const handleUpdateProfileFont = useCallback(
+    (role: TextRole, primaryFamily: string, googleFontName?: string) => {
+      setProfiles((prev) =>
+        prev.map((profile) =>
+          profile.id !== activeProfile.id
+            ? profile
+            : {
+                ...profile,
+                updatedAt: new Date().toISOString(),
+                styles: {
+                  ...profile.styles,
+                  [role]: {
+                    ...profile.styles[role],
+                    font: {
+                      ...profile.styles[role].font,
+                      primaryFamily,
+                      googleFontName: googleFontName || undefined,
+                    },
+                  },
+                },
+              },
+        ),
+      );
+    },
+    [activeProfile.id],
+  );
+
+  const handleUpdateGlossary = useCallback(
+    (glossary: Record<string, string>) => {
+      setProfiles((prev) =>
+        prev.map((profile) =>
+          profile.id !== activeProfile.id
+            ? profile
+            : { ...profile, glossary, updatedAt: new Date().toISOString() },
+        ),
+      );
+    },
+    [activeProfile.id],
+  );
+
+  const handleDuplicateProfile = useCallback(
+    (name: string, seriesTitle: string) => {
+      const created = createDuplicatedProfile(activeProfile, name, seriesTitle);
+      setProfiles((prev) => [...prev, created]);
+      setActiveProfileId(created.id);
+      showToast(`Perfil "${created.name}" creado y guardado.`);
+    },
+    [activeProfile, showToast],
+  );
+
+  const handleSaveProfileFromModal = useCallback(
+    (profile: ProjectProfile, isNew: boolean) => {
+      setProfiles((prev) =>
+        isNew
+          ? [...prev, profile]
+          : prev.map((p) => (p.id === profile.id ? profile : p)),
+      );
+      setActiveProfileId(profile.id);
+      showToast(
+        isNew
+          ? `Perfil "${profile.name}" creado y activado.`
+          : `Perfil "${profile.name}" actualizado.`,
+      );
+    },
+    [showToast],
+  );
+
+  const handleDeleteProfile = useCallback(
+    (profileId: string) => {
+      setProfiles((prev) => {
+        const remaining = prev.filter((p) => p.id !== profileId);
+        if (remaining.length === 0) return prev;
+        if (activeProfileId === profileId) {
+          setActiveProfileId(remaining[0].id);
+        }
+        return remaining;
+      });
+      showToast('Perfil personalizado eliminado.');
+    },
+    [activeProfileId, showToast],
+  );
+
+  const handleExportProfileJson = useCallback(
+    (targetProfile: ProjectProfile = activeProfile) => {
+      downloadProfileAsJson(targetProfile);
+      showToast(`Perfil "${targetProfile.name}" exportado (.profile.json).`);
+    },
+    [activeProfile, showToast],
+  );
+
+  const handleImportProfileJson = useCallback(
+    async (file: File) => {
+      const result = await parseProfileJsonFile(file);
+      if (!result.ok) {
+        showToast(result.error, 'error');
+        return;
+      }
+      const imported = result.profile;
+      setProfiles((prev) => {
+        const exists = prev.some((p) => p.id === imported.id);
+        return exists
+          ? prev.map((p) => (p.id === imported.id ? imported : p))
+          : [...prev, imported];
+      });
+      setActiveProfileId(imported.id);
+      showToast(`Perfil "${imported.name}" importado y fuentes precargadas.`);
+    },
+    [showToast],
+  );
+
+  // AI Pipeline Execution
+  const handleChangeAIConfig = useCallback((patch: Partial<AIPipelineConfig>) => {
+    setAiConfig((prev) => {
+      const next = { ...prev, ...patch };
+      orchestratorRef.current.updateConfig(next);
+      return next;
+    });
+  }, []);
+
+  const handleRunFullPipeline = useCallback(async () => {
+    if (!activePage || !baseImage || !baseImageDataUrl) return;
+    const pageId = activePage.id;
+    try {
+      const { bubbles: nextBubbles, inpaintedUrl } = await orchestratorRef.current.runFullPipeline(
+        baseImage,
+        baseImageDataUrl,
+        activeProfile,
+        bubbles,
+        isSamplePage,
+        (ev) => setPipelineProgress(ev),
+      );
+      updatePageById(pageId, (page) => ({
+        ...page,
+        balloons: nextBubbles,
+        inpaintedImage: inpaintedUrl,
+      }));
+      setSelectedBubbleId(nextBubbles[0]?.id ?? null);
+      setToolMode('select');
+      showToast(`Pipeline completado: ${nextBubbles.length} globos limpios y autoajustados.`);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Error al ejecutar el pipeline de IA.',
+        'error',
+      );
+    } finally {
+      setPipelineProgress(null);
+    }
+  }, [activePage, baseImage, baseImageDataUrl, activeProfile, bubbles, isSamplePage, showToast, updatePageById]);
+
+  const handleRunSingleStage = useCallback(
+    async (stage: 'ocr' | 'inpaint' | 'translate') => {
+      if (!activePage || !baseImage || !baseImageDataUrl) return;
+      const pageId = activePage.id;
+      try {
+        if (stage === 'ocr') {
+          setPipelineProgress({ stage: 'ocr', message: 'Ejecutando OCR...', percent: 25 });
+          const detected = await orchestratorRef.current.runOcr(
+            baseImageDataUrl,
+            baseImage.naturalWidth,
+            baseImage.naturalHeight,
+            activeProfile,
+            bubbles.length > 0 ? bubbles : undefined,
+            baseImage,
+            (ev) => setPipelineProgress(ev),
+            isSamplePage,
+          );
+          updatePageById(pageId, (page) => ({ ...page, balloons: detected }));
+          setSelectedBubbleId(detected[0]?.id ?? null);
+          showToast(`OCR procesó ${detected.length} globos.`);
+        } else if (stage === 'inpaint') {
+          if (bubbles.length === 0) {
+            showToast('Crea o detecta globos antes de ejecutar Inpainting.', 'error');
+            return;
+          }
+          setPipelineProgress({ stage: 'inpaint', message: 'Limpiando globos...', percent: 60 });
+          const cleanedUrl = await orchestratorRef.current.runInpaint(baseImage, bubbles);
+          updatePageById(pageId, (page) => ({ ...page, inpaintedImage: cleanedUrl }));
+          showToast('Capa de inpainting actualizada.');
+        } else {
+          if (bubbles.length === 0) {
+            showToast('No hay globos para traducir.', 'error');
+            return;
+          }
+          setPipelineProgress({
+            stage: 'translate',
+            message: 'Traduciendo diálogos...',
+            percent: 80,
+          });
+          const translated = await orchestratorRef.current.runTranslation(
+            bubbles,
+            activeProfile,
+            (ev) => setPipelineProgress(ev),
+          );
+          updatePageById(pageId, (page) => ({ ...page, balloons: translated }));
+          showToast('Traducción completada con roles y glosario de la serie.');
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Error en etapa de IA.', 'error');
+      } finally {
+        setPipelineProgress(null);
+      }
+    },
+    [activePage, baseImage, baseImageDataUrl, bubbles, activeProfile, isSamplePage, showToast, updatePageById],
+  );
+
+  // Export PNG (single page), ZIP (full chapter), Project (.mtyper.json)
+  const handleExportPng = useCallback(async () => {
+    const driver = driverRef.current;
+    if (!driver || !activePage) return;
+    try {
+      const dataUrl = await driver.exportImage({
+        format: 'png',
+        pixelRatio: 2,
+        includeOverlays: false,
+      });
+      const stem = activePage.fileName.replace(/\.[^.]+$/, '') || `${activeProfile.id}-page`;
+      const link = document.createElement('a');
+      link.download = `${stem}-typeset.png`;
+      link.href = dataUrl;
+      link.click();
+      showToast('Página PNG (2x) exportada correctamente.');
+    } catch {
+      showToast('No se pudo exportar la imagen PNG.', 'error');
+    }
+  }, [activePage, activeProfile.id, showToast]);
+
+  const handleExportChapterZip = useCallback(async () => {
+    if (pages.length === 0) return;
+    setIsExportingZip(true);
+    try {
+      await exportChapterAsZip({
+        pages,
+        profile: activeProfile,
+        resolvedFonts,
+        measurer: measurerRef.current,
+        chapterName: activeProfile.seriesTitle,
+        onProgress: (curr, total, fileName) => {
+          setPipelineProgress({
+            stage: 'complete',
+            message: `Renderizando capítulo ZIP (${curr}/${total}: ${fileName})...`,
+            percent: Math.round((curr / total) * 100),
+          });
+        },
+      });
+      showToast(`Capítulo ZIP exportado con ${pages.length} páginas en resolución original.`);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Error al exportar el capítulo en ZIP.',
+        'error',
+      );
+    } finally {
+      setIsExportingZip(false);
+      setPipelineProgress(null);
+    }
+  }, [pages, activeProfile, resolvedFonts, showToast]);
+
+  const handleExportProject = useCallback(() => {
+    const session: ChapterProjectSession = {
+      version: 2,
+      savedAt: new Date().toISOString(),
+      chapterTitle: activeProfile.seriesTitle,
+      profileId: activeProfile.id,
+      profileSnapshot: activeProfile,
+      activePageIndex,
+      pages,
+    };
+    exportChapterProjectFile(session, activeProfile.seriesTitle || activeProfile.id);
+    showToast(`Proyecto (.mtyper.json) exportado con ${pages.length} páginas.`);
+  }, [activeProfile, activePageIndex, pages, showToast]);
+
+  const handleImportProject = useCallback(
+    async (file: File) => {
+      const result = await importChapterProjectFile(file);
+      if (!result.ok) {
+        showToast(result.error, 'error');
+        return;
+      }
+      applyRestoredChapter(
+        result.session,
+        `Proyecto "${file.name}" cargado (${result.session.pages.length} págs.).`,
+      );
+    },
+    [applyRestoredChapter, showToast],
+  );
+
+  return (
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-zinc-950 text-zinc-100">
+      <EditorToolbar
+        profiles={profiles}
+        activeProfile={activeProfile}
+        onSelectProfile={setActiveProfileId}
+        onOpenNewProfileModal={() => setProfileModalState({ open: true, mode: 'create' })}
+        sourceLang={aiConfig.sourceLang}
+        targetLang={aiConfig.targetLang}
+        onChangeSourceLang={(lang) => handleChangeAIConfig({ sourceLang: lang })}
+        onChangeTargetLang={(lang) => handleChangeAIConfig({ targetLang: lang })}
+        toolMode={toolMode}
+        onChangeToolMode={setToolMode}
+        autoOcrOnDraw={autoOcrOnDraw}
+        onToggleAutoOcrOnDraw={() => setAutoOcrOnDraw((v) => !v)}
+        defaultDrawShape={defaultDrawShape}
+        onChangeDefaultDrawShape={setDefaultDrawShape}
+        brushConfig={brushConfig}
+        brushStrokeCount={targetBrushLayer?.strokes?.length ?? 0}
+        activeBrushLayerName={targetBrushLayer?.name ?? 'Sin capa Pincel'}
+        onChangeBrushConfig={handleChangeBrushConfig}
+        onUndoBrushStroke={handleUndoBrushStroke}
+        onClearBrushStrokes={handleClearBrushStrokes}
+        aiMode={aiConfig.mode}
+        hybridOcrEngine={aiConfig.hybridOcrEngine}
+        cloudProvider={aiConfig.cloudProvider}
+        pipelineProgress={pipelineProgress}
+        isExportingZip={isExportingZip}
+        pageCount={pages.length}
+        onRunFullPipeline={() => void handleRunFullPipeline()}
+        onOpenAIConfig={() => setAiModalOpen(true)}
+        onOpenShareTester={() => setShareTesterOpen(true)}
+        onUploadImages={(files) => void handleUploadBatchImages(files, 'replace')}
+        onLoadSamplePage={() => void handleLoadSamplePage()}
+        onExportPng={() => void handleExportPng()}
+        onExportChapterZip={() => void handleExportChapterZip()}
+        onExportScript={handleExportScript}
+        onImportScript={(file) => void handleImportScript(file)}
+        onExportProject={handleExportProject}
+        onImportProject={(file) => void handleImportProject(file)}
+        sessionSavedAt={sessionSavedAt}
+      />
+
+      {/* Multi-Page Chapter Strip */}
+      {pages.length > 0 && (
+        <PageNavigatorBar
+          pages={pages}
+          activePageIndex={activePageIndex}
+          onSelectPage={handleSelectPage}
+          onAddPages={(files) => void handleUploadBatchImages(files, 'append')}
+          onRemovePage={handleRemovePage}
+        />
+      )}
+
+      {/* Pipeline / ZIP Progress Ribbon */}
+      {pipelineProgress && (
+        <div className="flex items-center justify-between border-b border-indigo-900/60 bg-indigo-950/50 px-4 py-1.5 text-xs text-indigo-200">
+          <span>{pipelineProgress.message}</span>
+          <div className="flex items-center gap-2">
+            <div className="h-1.5 w-32 overflow-hidden rounded-full bg-indigo-950">
+              <div
+                className="h-full bg-indigo-400 transition-all duration-300"
+                style={{ width: `${pipelineProgress.percent}%` }}
+              />
+            </div>
+            <span className="font-mono text-[11px]">{pipelineProgress.percent}%</span>
+          </div>
+        </div>
+      )}
+
+      {/* Main 3-column Studio Workspace */}
+      <div className="flex min-h-0 flex-1">
+        <LayersPanel
+          layers={layers}
+          activeLayerId={activeLayerId}
+          hasInpaintedLayer={Boolean(inpaintedImage)}
+          onSelectLayer={handleSelectLayer}
+          onAddLayer={handleAddLayer}
+          onDeleteLayer={handleDeleteLayer}
+          onMoveLayer={handleMoveLayer}
+          onUpdateLayer={handleUpdateLayer}
+          renderedBubbles={renderedBubbles}
+          selectedBubbleId={selectedBubbleId}
+          onSelectBubble={setSelectedBubbleId}
+          onToggleBubbleVisible={handleToggleBubbleVisible}
+          onToggleBubbleLocked={handleToggleBubbleLocked}
+          onDeleteBubble={handleDeleteBubble}
+          onAddQuickBubble={handleAddQuickBubble}
+        />
+
+        <MangaCanvas
+          baseImage={baseImage}
+          inpaintedImage={inpaintedImage}
+          layers={layers}
+          activeLayerId={activeLayerId}
+          brushConfig={brushConfig}
+          renderedBubbles={renderedBubbles}
+          selectedBubbleId={selectedBubbleId}
+          toolMode={toolMode}
+          viewport={viewport}
+          onViewportChange={setViewport}
+          onSelectBubble={setSelectedBubbleId}
+          onUpdateBubbleBox={handleUpdateBubbleBox}
+          onCreateBubbleBox={handleCreateBubbleBox}
+          onAddBrushStroke={handleAddBrushStroke}
+          onBrushBlockedByLock={handleBrushBlockedByLock}
+          onDropFiles={(files) => void handleUploadBatchImages(files, 'replace')}
+          onDropTesterConfig={(file) => void handleImportTesterFile(file)}
+          onDriverReady={handleDriverReady}
+        />
+
+        <InspectorPanel
+          profile={activeProfile}
+          selectedPayload={selectedPayload}
+          resolvedFonts={resolvedFonts}
+          localFontScan={localFontScan}
+          localFontsSupported={fontResolver.isLocalFontAccessSupported()}
+          onScanLocalFonts={() => void handleScanLocalFonts()}
+          onUpdateBubble={handleUpdateBubble}
+          onUpdateProfileStyle={handleUpdateProfileStyle}
+          onUpdateProfileFont={handleUpdateProfileFont}
+          onDuplicateProfile={handleDuplicateProfile}
+          onOpenProfileEditor={() => setProfileModalState({ open: true, mode: 'edit' })}
+          onExportProfileJson={() => handleExportProfileJson(activeProfile)}
+          onImportProfileJson={(file) => void handleImportProfileJson(file)}
+        />
+      </div>
+
+      <AIPipelineModal
+        open={aiModalOpen}
+        config={aiConfig}
+        glossary={activeProfile.glossary}
+        seriesTitle={activeProfile.seriesTitle}
+        pipelineProgress={pipelineProgress}
+        onClose={() => setAiModalOpen(false)}
+        onChangeConfig={handleChangeAIConfig}
+        onUpdateGlossary={handleUpdateGlossary}
+        onRunStage={(stage) => {
+          setAiModalOpen(false);
+          void handleRunSingleStage(stage);
+        }}
+        onRunFullPipeline={async () => {
+          await handleRunFullPipeline();
+          setAiModalOpen(false);
+        }}
+      />
+
+      <ProfileManagerModal
+        open={profileModalState.open}
+        initialMode={profileModalState.mode}
+        profiles={profiles}
+        activeProfile={activeProfile}
+        onClose={() => setProfileModalState((s) => ({ ...s, open: false }))}
+        onSaveProfile={handleSaveProfileFromModal}
+        onDeleteProfile={handleDeleteProfile}
+        onExportProfile={handleExportProfileJson}
+        onImportProfile={(file) => void handleImportProfileJson(file)}
+        onCustomFontLoaded={() => setCustomFontVersion((v) => v + 1)}
+      />
+
+      <ShareTesterModal
+        open={shareTesterOpen}
+        config={aiConfig}
+        activeProfile={activeProfile}
+        onClose={() => setShareTesterOpen(false)}
+        onChangeConfig={handleChangeAIConfig}
+        onImportTesterFile={(file) => void handleImportTesterFile(file)}
+      />
+
+      {/* Toast Notification */}
+      {toast && (
+        <div
+          className={`fixed bottom-16 left-1/2 z-50 -translate-x-1/2 rounded-full border px-4 py-1.5 text-xs font-medium shadow-xl backdrop-blur ${
+            toast.type === 'error'
+              ? 'border-rose-500/40 bg-rose-950/90 text-rose-200'
+              : 'border-zinc-700 bg-zinc-900/95 text-zinc-100'
+          }`}
+        >
+          {toast.text}
+        </div>
+      )}
+    </div>
+  );
+}

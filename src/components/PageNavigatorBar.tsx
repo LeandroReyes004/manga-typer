@@ -1,0 +1,133 @@
+import {
+  ChevronLeft,
+  ChevronRight,
+  ImagePlus,
+  Trash2,
+} from 'lucide-react';
+import type { ChapterPage } from '../services/project-session-storage';
+
+interface PageNavigatorBarProps {
+  pages: ChapterPage[];
+  activePageIndex: number;
+  onSelectPage: (index: number) => void;
+  onAddPages: (files: File[]) => void;
+  onRemovePage: (index: number) => void;
+}
+
+export function PageNavigatorBar({
+  pages,
+  activePageIndex,
+  onSelectPage,
+  onAddPages,
+  onRemovePage,
+}: PageNavigatorBarProps) {
+  const total = pages.length;
+  const activePage = pages[activePageIndex];
+
+  return (
+    <div className="flex shrink-0 items-center gap-2 border-b border-zinc-800/90 bg-zinc-950/90 px-3 py-1.5">
+      {/* Prev / Counter / Next */}
+      <div className="flex shrink-0 items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900/90 px-1 py-0.5">
+        <button
+          type="button"
+          disabled={activePageIndex <= 0}
+          onClick={() => onSelectPage(activePageIndex - 1)}
+          title="Página anterior (PageUp)"
+          className="rounded p-1 text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-35"
+        >
+          <ChevronLeft className="h-3.5 w-3.5" />
+        </button>
+        <span className="min-w-22 text-center font-mono text-[11px] font-semibold text-zinc-100">
+          Página {activePageIndex + 1} / {total}
+        </span>
+        <button
+          type="button"
+          disabled={activePageIndex >= total - 1}
+          onClick={() => onSelectPage(activePageIndex + 1)}
+          title="Página siguiente (PageDown)"
+          className="rounded p-1 text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-35"
+        >
+          <ChevronRight className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      {/* Active filename pill */}
+      {activePage && (
+        <span
+          title={activePage.fileName}
+          className="hidden max-w-36 shrink-0 truncate rounded bg-zinc-900 px-2 py-1 font-mono text-[10px] text-zinc-400 md:inline"
+        >
+          {activePage.fileName}
+        </span>
+      )}
+
+      {/* Horizontal scrollable thumbnail strip */}
+      <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto py-0.5">
+        {pages.map((page, idx) => {
+          const isCurrent = idx === activePageIndex;
+          return (
+            <div
+              key={page.id}
+              onClick={() => onSelectPage(idx)}
+              title={`${idx + 1}. ${page.fileName} (${page.balloons.length} globos)`}
+              className={`group relative flex h-10 w-8 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded border transition ${
+                isCurrent
+                  ? 'border-indigo-500 ring-1 ring-indigo-500/60'
+                  : 'border-zinc-800 opacity-75 hover:border-zinc-600 hover:opacity-100'
+              }`}
+            >
+              {page.rawImage && (
+                <img
+                  src={page.rawImage}
+                  alt={page.fileName}
+                  className="h-full w-full object-cover"
+                />
+              )}
+              <span className="absolute right-0 bottom-0 left-0 bg-black/75 text-center font-mono text-[9px] font-bold text-white">
+                {idx + 1}
+              </span>
+              {page.balloons.length > 0 && (
+                <span className="absolute top-0.5 left-0.5 rounded-full bg-indigo-600 px-1 text-[8px] font-bold text-white">
+                  {page.balloons.length}
+                </span>
+              )}
+              {pages.length > 1 && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onRemovePage(idx);
+                  }}
+                  title="Eliminar página del capítulo"
+                  className="absolute top-0.5 right-0.5 hidden rounded bg-rose-600/90 p-0.5 text-white group-hover:block"
+                >
+                  <Trash2 className="h-2.5 w-2.5" />
+                </button>
+              )}
+            </div>
+          );
+        })}
+
+        {/* Append more pages button */}
+        <label
+          title="Añadir más páginas al capítulo actual"
+          className="flex h-10 shrink-0 cursor-pointer items-center gap-1 rounded border border-dashed border-zinc-700 bg-zinc-900/50 px-2 text-[10px] font-medium text-zinc-400 transition hover:border-indigo-500/70 hover:text-indigo-300"
+        >
+          <ImagePlus className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">+ Páginas</span>
+          <input
+            type="file"
+            multiple
+            accept="image/*"
+            className="hidden"
+            onChange={(e) => {
+              const files = Array.from(e.target.files ?? []);
+              if (files.length > 0) onAddPages(files);
+              e.target.value = '';
+            }}
+          />
+        </label>
+      </div>
+    </div>
+  );
+}

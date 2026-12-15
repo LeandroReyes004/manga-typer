@@ -1,0 +1,184 @@
+{
+  "id": "seinen-noir",
+  "name": "Seinen Editorial / Noir",
+  "seriesTitle": "Sombras de Tokio",
+  "description": "Estética sobria y cinematográfica para seinen o thriller psicológico, combinando tipografía compacta con narración editorial serif.",
+  "sourceLang": "ja",
+  "targetLang": "es",
+  "readingDirection": "rtl",
+  "defaultRole": "dialogue",
+  "glossary": {
+    "黒鉄": "Kurogane",
+    "公安": "Seguridad Pública"
+  },
+  "updatedAt": "2026-12-15T00:00:00Z",
+  "styles": {
+    "dialogue": {
+      "role": "dialogue",
+      "label": "Diálogo",
+      "font": {
+        "primaryFamily": "Anime Ace 2.0 BB",
+        "postScriptName": "AnimeAce20BB",
+        "fallbacks": ["Patrick Hand", "sans-serif"],
+        "googleFontName": "Patrick Hand",
+        "weight": 400,
+        "style": "normal"
+      },
+      "minFontSize": 11,
+      "maxFontSize": 25,
+      "lineHeight": 1.16,
+      "letterSpacing": 0.15,
+      "uppercase": false,
+      "textAlign": "center",
+      "fill": "#18181b",
+      "paddingRatio": 0.14,
+      "preferDiamondShape": true
+    },
+    "shout": {
+      "role": "shout",
+      "label": "Grito",
+      "font": {
+        "primaryFamily": "Oswald",
+        "fallbacks": ["Impact", "sans-serif"],
+        "googleFontName": "Oswald:wght@700",
+        "weight": 700,
+        "style": "normal"
+      },
+      "minFontSize": 14,
+      "maxFontSize": 40,
+      "lineHeight": 1.06,
+      "letterSpacing": 0.8,
+      "uppercase": true,
+      "textAlign": "center",
+      "fill": "#09090b",
+      "strokeColor": "#ffffff",
+      "strokeWidth": 2,
+      "paddingRatio": 0.14,
+      "preferDiamondShape": true
+    },
+    "whisper": {
+      "role": "whisper",
+      "label": "Susurro",
+      "font": {
+        "primaryFamily": "Cormorant Garamond",
+        "fallbacks": ["Georgia", "serif"],
+        "googleFontName": "Cormorant Garamond:ital,wght@1,600",
+        "weight": 600,
+        "style": "italic"
+      },
+      "minFontSize": 10,
+      "maxFontSize": 20,
+      "lineHeight": 1.18,
+      "letterSpacing": 0.3,
+      "uppercase": false,
+      "textAlign": "center",
+      "fill": "#52525b",
+      "paddingRatio": 0.18,
+      "preferDiamondShape": true
+    },
+    "thought": {
+      "role": "thought",
+      "label": "Monólogo Interior",
+      "font": {
+        "primaryFamily": "Cormorant Garamond",
+        "fallbacks": ["Georgia", "serif"],
+        "googleFontName": "Cormorant Garamond:ital,wght@1,700",
+        "weight": 700,
+        "style": "italic"
+      },
+      "minFontSize": 11,
+      "maxFontSize": 24,
+      "lineHeight": 1.18,
+      "letterSpacing": 0.2,
+      "uppercase": false,
+      "textAlign": "center",
+      "fill": "#27272a",
+      "paddingRatio": 0.15,
+      "preferDiamondShape": true
+    },
+    "narration": {
+      "role": "narration",
+      "label": "Narración",
+      "font": {
+        "primaryFamily": "Cormorant Garamond",
+        "fallbacks": ["Georgia", "serif"],
+        "googleFontName": "Cormorant Garamond:wght@600;700",
+        "weight": 700,
+        "style": "normal"
+      },
+      "minFontSize": 12,
+      "maxFontSize": 25,
+      "lineHeight": 1.24,
+      "letterSpacing": 0.2,
+      "uppercase": false,
+      "textAlign": "left",
+      "fill": "#09090b",
+      "paddingRatio": 0.12,
+      "preferDiamondShape": false
+    },
+    "floating": {
+      "role": "floating",
+      "label": "Texto Flotante / Sin Globo",
+      "font": {
+        "primaryFamily": "Oswald",
+        "fallbacks": ["Nunito", "sans-serif"],
+        "googleFontName": "Oswald:wght@600;700",
+        "weight": 700,
+        "style": "normal"
+      },
+      "minFontSize": 18,
+      "maxFontSize": 50,
+      "lineHeight": 1.12,
+      "letterSpacing": 0.35,
+      "uppercase": false,
+      "textAlign": "center",
+      "fill": "#f8fafc",
+      "strokeColor": "#09090b",
+      "strokeWidth": 3.5,
+      "paddingRatio": 0.05,
+      "preferDiamondShape": false
+    },
+    "sfx": {
+      "role": "sfx",
+      "label": "SFX",
+      "font": {
+        "primaryFamily": "Oswald",
+        "fallbacks": ["Impact", "sans-serif"],
+        "googleFontName": "Oswald:wght@700",
+        "weight": 700,
+        "style": "italic"
+      },
+      "minFontSize": 16,
+      "maxFontSize": 56,
+      "lineHeight": 1.0,
+      "letterSpacing": 1.5,
+      "uppercase": true,
+      "textAlign": "center",
+      "fill": "#09090b",
+      "strokeColor": "#ffffff",
+      "strokeWidth": 3.5,
+      "paddingRatio": 0.06,
+      "preferDiamondShape": false
+    },
+    "sign": {
+      "role": "sign",
+      "label": "Rótulo",
+      "font": {
+        "primaryFamily": "Oswald",
+        "fallbacks": ["sans-serif"],
+        "googleFontName": "Oswald:wght@500",
+        "weight": 500,
+        "style": "normal"
+      },
+      "minFontSize": 10,
+      "maxFontSize": 26,
+      "lineHeight": 1.1,
+      "letterSpacing": 0.4,
+      "uppercase": true,
+      "textAlign": "center",
+      "fill": "#18181b",
+      "paddingRatio": 0.08,
+      "preferDiamondShape": false
+    }
+  }
+}

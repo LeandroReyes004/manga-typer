@@ -1,0 +1,693 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  Archive,
+  ChevronDown,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  FolderOpen,
+  Hand,
+  ImagePlus,
+  Languages,
+  Loader2,
+  MousePointer2,
+  Paintbrush,
+  Plus,
+  Save,
+  ScanText,
+  Settings2,
+  Share2,
+  Sparkles,
+  SquarePlus,
+  Trash2,
+  Undo2,
+  Upload,
+  Wand2,
+} from 'lucide-react';
+import type { CanvasToolMode } from '../core/drivers/render-driver';
+import type {
+  BrushConfig,
+  BrushMode,
+  BubbleShape,
+  ProjectProfile,
+} from '../core/types/project-profile';
+import type {
+  AIPipelineMode,
+  CloudApiProvider,
+  HybridOcrEngine,
+  PipelineProgressEvent,
+  SourceLanguageOption,
+  TargetLanguageOption,
+} from '../services/ai-pipeline';
+
+export type ScriptExportFormat = 'txt' | 'md' | 'csv';
+export type ScriptExportScope = 'chapter' | 'page';
+
+interface EditorToolbarProps {
+  profiles: ProjectProfile[];
+  activeProfile: ProjectProfile;
+  onSelectProfile: (profileId: string) => void;
+  onOpenNewProfileModal: () => void;
+  sourceLang: SourceLanguageOption;
+  targetLang: TargetLanguageOption;
+  onChangeSourceLang: (lang: SourceLanguageOption) => void;
+  onChangeTargetLang: (lang: TargetLanguageOption) => void;
+  toolMode: CanvasToolMode;
+  onChangeToolMode: (mode: CanvasToolMode) => void;
+  autoOcrOnDraw: boolean;
+  onToggleAutoOcrOnDraw: () => void;
+  defaultDrawShape: BubbleShape;
+  onChangeDefaultDrawShape: (shape: BubbleShape) => void;
+  brushConfig: BrushConfig;
+  brushStrokeCount: number;
+  activeBrushLayerName: string;
+  onChangeBrushConfig: (patch: Partial<BrushConfig>) => void;
+  onUndoBrushStroke: () => void;
+  onClearBrushStrokes: () => void;
+  aiMode: AIPipelineMode;
+  hybridOcrEngine: HybridOcrEngine;
+  cloudProvider: CloudApiProvider;
+  pipelineProgress: PipelineProgressEvent | null;
+  isExportingZip: boolean;
+  pageCount: number;
+  onRunFullPipeline: () => void;
+  onOpenAIConfig: () => void;
+  onOpenShareTester: () => void;
+  onUploadImages: (files: File[]) => void;
+  onLoadSamplePage: () => void;
+  onExportPng: () => void;
+  onExportChapterZip: () => void;
+  onExportScript: (format: ScriptExportFormat, scope: ScriptExportScope) => void;
+  onImportScript: (file: File) => void;
+  onExportProject: () => void;
+  onImportProject: (file: File) => void;
+  sessionSavedAt: string | null;
+}
+
+const BRUSH_MODES: Array<{ mode: BrushMode; label: string; swatchClass: string }> = [
+  { mode: 'white', label: 'Blanco', swatchClass: 'bg-white border-zinc-500' },
+  { mode: 'black', label: 'Negro', swatchClass: 'bg-zinc-950 border-zinc-500' },
+  {
+    mode: 'screentone',
+    label: 'Trama Screentone',
+    swatchClass:
+      'bg-zinc-100 border-zinc-500 [background-image:radial-gradient(#18181b_1px,transparent_1px)] [background-size:4px_4px]',
+  },
+];
+
+const QUICK_SHAPES: Array<{ shape: BubbleShape; label: string }> = [
+  { shape: 'ellipse', label: 'Elipse' },
+  { shape: 'rectangle', label: 'Rectángulo' },
+  { shape: 'spiky', label: 'Picos' },
+  { shape: 'cloud', label: 'Nube' },
+];
+
+export function EditorToolbar({
+  profiles,
+  activeProfile,
+  onSelectProfile,
+  onOpenNewProfileModal,
+  sourceLang,
+  targetLang,
+  onChangeSourceLang,
+  onChangeTargetLang,
+  toolMode,
+  onChangeToolMode,
+  autoOcrOnDraw,
+  onToggleAutoOcrOnDraw,
+  defaultDrawShape,
+  onChangeDefaultDrawShape,
+  brushConfig,
+  brushStrokeCount,
+  activeBrushLayerName,
+  onChangeBrushConfig,
+  onUndoBrushStroke,
+  onClearBrushStrokes,
+  aiMode,
+  hybridOcrEngine,
+  cloudProvider,
+  pipelineProgress,
+  isExportingZip,
+  pageCount,
+  onRunFullPipeline,
+  onOpenAIConfig,
+  onOpenShareTester,
+  onUploadImages,
+  onLoadSamplePage,
+  onExportPng,
+  onExportChapterZip,
+  onExportScript,
+  onImportScript,
+  onExportProject,
+  onImportProject,
+  sessionSavedAt,
+}: EditorToolbarProps) {
+  const [scriptMenuOpen, setScriptMenuOpen] = useState(false);
+  const scriptMenuRef = useRef<HTMLDivElement | null>(null);
+  const isRunning = pipelineProgress !== null;
+
+  useEffect(() => {
+    if (!scriptMenuOpen) return;
+    const onOutsideClick = (e: MouseEvent) => {
+      if (scriptMenuRef.current && !scriptMenuRef.current.contains(e.target as Node)) {
+        setScriptMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onOutsideClick);
+    return () => window.removeEventListener('mousedown', onOutsideClick);
+  }, [scriptMenuOpen]);
+
+  const activeOcrLabel =
+    aiMode === 'backend-server'
+      ? 'FastAPI OCR'
+      : hybridOcrEngine === 'gemini-vision-crops'
+        ? cloudProvider === 'nvidia'
+          ? 'NVIDIA Nemotron VL'
+          : cloudProvider === 'gemini'
+            ? 'Gemini Vision'
+            : 'Vision (Auto)'
+        : 'Tesseract Local';
+
+  return (
+    <div className="relative z-30 shrink-0 overflow-visible border-b border-zinc-800 bg-zinc-950/95">
+      <header className="flex min-h-12 flex-wrap items-center justify-between gap-2 overflow-visible px-3 py-1.5">
+        {/* Brand + Profile Selector + Quick Language Bar */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-2">
+            <div className="flex h-7 w-7 items-center justify-center rounded-md bg-indigo-600 text-white shadow-sm shadow-indigo-950">
+              <Wand2 className="h-4 w-4" />
+            </div>
+            <div className="leading-tight">
+              <div className="text-xs font-semibold tracking-tight text-zinc-100">
+                Manga Typer
+              </div>
+              <div className="text-[10px] text-zinc-500">typer-core · AI Studio</div>
+            </div>
+          </div>
+
+          <div className="h-5 w-px bg-zinc-800" />
+
+          <div className="flex items-center gap-1">
+            <select
+              value={activeProfile.id}
+              onChange={(e) => onSelectProfile(e.target.value)}
+              title="Seleccionar perfil tipográfico de serie"
+              className="max-w-44 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs font-medium text-zinc-100 outline-none transition hover:border-zinc-700 focus:border-indigo-500"
+            >
+              {profiles.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.seriesTitle})
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              onClick={onOpenNewProfileModal}
+              title="Crear o gestionar perfiles por serie, glosario y fuentes locales"
+              className="flex items-center gap-1 rounded-md border border-indigo-500/40 bg-indigo-600/15 px-2 py-1 text-[11px] font-medium text-indigo-200 transition hover:bg-indigo-600/30"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span className="hidden 2xl:inline">Nuevo Perfil</span>
+            </button>
+          </div>
+
+          {/* Quick Source -> Target Language Switcher */}
+          <div
+            title="Selector rápido de idiomas (sincronizado con Pipeline IA)"
+            className="flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900/90 px-2 py-0.5 text-[11px]"
+          >
+            <Languages className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+            <span className="hidden text-zinc-500 xl:inline">Idioma:</span>
+            <select
+              value={sourceLang}
+              onChange={(e) => onChangeSourceLang(e.target.value as SourceLanguageOption)}
+              aria-label="Idioma origen"
+              className="cursor-pointer bg-transparent font-medium text-zinc-200 outline-none"
+            >
+              <option value="auto" className="bg-zinc-900">
+                Auto
+              </option>
+              <option value="ja" className="bg-zinc-900">
+                Japonés
+              </option>
+              <option value="ko" className="bg-zinc-900">
+                Coreano
+              </option>
+              <option value="en" className="bg-zinc-900">
+                Inglés
+              </option>
+            </select>
+            <span className="text-zinc-500">→</span>
+            <select
+              value={targetLang}
+              onChange={(e) => onChangeTargetLang(e.target.value as TargetLanguageOption)}
+              aria-label="Idioma destino"
+              className="cursor-pointer bg-transparent font-medium text-emerald-300 outline-none"
+            >
+              <option value="es-neutral" className="bg-zinc-900">
+                Español
+              </option>
+              <option value="es-es" className="bg-zinc-900">
+                Español (ES)
+              </option>
+              <option value="en" className="bg-zinc-900">
+                Inglés
+              </option>
+            </select>
+          </div>
+        </div>
+
+        {/* Tool switcher */}
+        <div className="flex items-center rounded-lg border border-zinc-800 bg-zinc-900/90 p-0.5">
+          <button
+            type="button"
+            onClick={() => onChangeToolMode('select')}
+            title="Seleccionar y redimensionar globos (V)"
+            className={`flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition ${
+              toolMode === 'select'
+                ? 'bg-zinc-800 text-white shadow-xs'
+                : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <MousePointer2 className="h-3.5 w-3.5" />
+            <span className="hidden lg:inline">Seleccionar</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeToolMode('draw-bubble')}
+            title="Dibujar múltiples globos seguidos (N)"
+            className={`flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition ${
+              toolMode === 'draw-bubble'
+                ? 'bg-indigo-600 text-white shadow-xs'
+                : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <SquarePlus className="h-3.5 w-3.5" />
+            <span className="hidden lg:inline">Nuevo Globo</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeToolMode('brush')}
+            title="Pincel manual de limpieza (P)"
+            className={`flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition ${
+              toolMode === 'brush'
+                ? 'bg-emerald-600 text-white shadow-xs'
+                : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <Paintbrush className="h-3.5 w-3.5" />
+            <span className="hidden lg:inline">Pincel</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeToolMode('pan')}
+            title="Mover lienzo (H)"
+            className={`flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition ${
+              toolMode === 'pan'
+                ? 'bg-zinc-800 text-white shadow-xs'
+                : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <Hand className="h-3.5 w-3.5" />
+            <span className="hidden lg:inline">Mover</span>
+          </button>
+        </div>
+
+        {/* Right actions */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            disabled={isRunning}
+            onClick={onRunFullPipeline}
+            className="flex items-center gap-1.5 rounded-md bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {isRunning ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5" />
+            )}
+            <span>{isRunning ? `${pipelineProgress.percent}%` : 'Pipeline IA'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenAIConfig}
+            title="Configurar modo IA (Gemini / NVIDIA NIM / Python / Demo) y glosario"
+            className="relative flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-300 transition hover:border-zinc-700 hover:text-white"
+          >
+            <Settings2 className="h-3.5 w-3.5" />
+            {aiMode === 'browser-hybrid' && (
+              <span className="h-1.5 w-1.5 rounded-full bg-indigo-400" />
+            )}
+            {aiMode === 'backend-server' && (
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+            )}
+          </button>
+
+          <div className="mx-0.5 h-5 w-px bg-zinc-800" />
+
+          {/* Multi-file batch upload */}
+          <label
+            title="Subir una o múltiples páginas del capítulo (PNG, JPG, WebP)"
+            className="flex cursor-pointer items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-200 transition hover:border-zinc-700 hover:bg-zinc-800"
+          >
+            <ImagePlus className="h-3.5 w-3.5 text-zinc-400" />
+            <span className="hidden xl:inline">Subir</span>
+            <input
+              type="file"
+              multiple
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => {
+                const files = Array.from(e.target.files ?? []);
+                if (files.length > 0) onUploadImages(files);
+                e.target.value = '';
+              }}
+            />
+          </label>
+
+          <button
+            type="button"
+            onClick={onLoadSamplePage}
+            title="Restaurar página de ejemplo japonesa"
+            className="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-300 transition hover:border-zinc-700 hover:text-white"
+          >
+            Demo
+          </button>
+
+          {/* Export / Import Translation Script Dropdown Menu */}
+          <div ref={scriptMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setScriptMenuOpen((v) => !v)}
+              title="Exportar o importar guion de traducción (TXT / MD / CSV Excel)"
+              className="flex items-center gap-1 rounded-md border border-sky-700/40 bg-sky-950/30 px-2 py-1.5 text-xs font-medium text-sky-300 transition hover:bg-sky-900/40"
+            >
+              <FileText className="h-3.5 w-3.5" />
+              <span className="hidden xl:inline">Traducción</span>
+              <ChevronDown className="h-3 w-3 opacity-75" />
+            </button>
+
+            {scriptMenuOpen && (
+              <div className="absolute right-0 z-50 mt-1.5 w-64 rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 shadow-2xl">
+                <div className="px-2 py-1 text-[10px] font-semibold tracking-wider text-zinc-500 uppercase">
+                  Exportar Capítulo ({pageCount} {pageCount === 1 ? 'pág.' : 'págs.'})
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExportScript('txt', 'chapter');
+                    setScriptMenuOpen(false);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-zinc-200 hover:bg-zinc-900"
+                >
+                  <FileText className="h-3.5 w-3.5 text-sky-400" />
+                  <span>Guion TXT (.txt) — Capítulo</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExportScript('md', 'chapter');
+                    setScriptMenuOpen(false);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-zinc-200 hover:bg-zinc-900"
+                >
+                  <FileText className="h-3.5 w-3.5 text-indigo-400" />
+                  <span>Guion Markdown (.md) — Capítulo</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExportScript('csv', 'chapter');
+                    setScriptMenuOpen(false);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-zinc-200 hover:bg-zinc-900"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-400" />
+                  <span>Tabla Excel (.csv UTF-8) — Capítulo</span>
+                </button>
+
+                <div className="my-1 border-t border-zinc-800" />
+                <div className="px-2 py-1 text-[10px] font-semibold tracking-wider text-zinc-500 uppercase">
+                  Exportar Solo Página Actual
+                </div>
+                <div className="grid grid-cols-2 gap-1 px-1 pb-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onExportScript('txt', 'page');
+                      setScriptMenuOpen(false);
+                    }}
+                    className="rounded border border-zinc-800 bg-zinc-900/70 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800"
+                  >
+                    TXT Página
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onExportScript('csv', 'page');
+                      setScriptMenuOpen(false);
+                    }}
+                    className="rounded border border-zinc-800 bg-zinc-900/70 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800"
+                  >
+                    CSV Página
+                  </button>
+                </div>
+
+                <div className="my-1 border-t border-zinc-800" />
+                <label className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs font-medium text-amber-300 hover:bg-zinc-900">
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>Importar Guion (.txt / .md / .csv)</span>
+                  <input
+                    type="file"
+                    accept=".txt,.md,.csv,text/plain,text/csv"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) {
+                        onImportScript(file);
+                        setScriptMenuOpen(false);
+                      }
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={onExportPng}
+            title="Exportar página actual en PNG (2x)"
+            className="flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-xs font-medium text-emerald-400 transition hover:border-emerald-700/70 hover:bg-emerald-950/40"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span className="hidden 2xl:inline">PNG</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={isExportingZip || pageCount === 0}
+            onClick={onExportChapterZip}
+            title={`Exportar Capítulo completo (${pageCount} págs.) en ZIP a resolución original`}
+            className="flex items-center gap-1 rounded-md border border-emerald-700/40 bg-emerald-950/30 px-2 py-1.5 text-xs font-medium text-emerald-300 transition hover:bg-emerald-900/40 disabled:opacity-50"
+          >
+            {isExportingZip ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Archive className="h-3.5 w-3.5" />
+            )}
+            <span className="hidden 2xl:inline">ZIP</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onExportProject}
+            title={
+              sessionSavedAt
+                ? `Exportar Proyecto (.mtyper.json) · Auto-guardado (${sessionSavedAt})`
+                : 'Exportar Proyecto completo (.mtyper.json)'
+            }
+            className="flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-200 transition hover:border-indigo-500/60 hover:text-white"
+          >
+            <Save className="h-3.5 w-3.5 text-indigo-400" />
+          </button>
+
+          <label
+            title="Importar Proyecto guardado (.mtyper.json)"
+            className="flex cursor-pointer items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-200 transition hover:border-indigo-500/60 hover:text-white"
+          >
+            <FolderOpen className="h-3.5 w-3.5 text-amber-400" />
+            <input
+              type="file"
+              accept=".mtyper.json,application/json,.json"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) onImportProject(file);
+                e.target.value = '';
+              }}
+            />
+          </label>
+
+          {/* Share / Tester Access Package Button */}
+          <button
+            type="button"
+            onClick={onOpenShareTester}
+            title="Compartir app con Tester (Enlace #tester=... / .mtyper-key.json / Túnel / Build)"
+            className="flex items-center gap-1 rounded-md border border-purple-500/40 bg-purple-600/15 px-2 py-1.5 text-xs font-medium text-purple-200 transition hover:bg-purple-600/30"
+          >
+            <Share2 className="h-3.5 w-3.5" />
+            <span className="hidden xl:inline">Tester</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Secondary New Bubble Options Bar */}
+      {toolMode === 'draw-bubble' && (
+        <div className="flex flex-wrap items-center justify-between gap-2 overflow-visible border-t border-zinc-800/80 bg-indigo-950/30 px-3 py-1.5 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="shrink-0 text-[11px] font-semibold tracking-wider text-indigo-300 uppercase">
+              Nuevo Globo (N)
+            </span>
+
+            <button
+              type="button"
+              onClick={onToggleAutoOcrOnDraw}
+              className={`flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+                autoOcrOnDraw
+                  ? 'border-indigo-500/70 bg-indigo-600/25 text-indigo-100'
+                  : 'border-zinc-700 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <ScanText className="h-3.5 w-3.5 text-indigo-400" />
+              <span>Auto-OCR al dibujar</span>
+              <span
+                className={`rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                  autoOcrOnDraw
+                    ? 'bg-emerald-500/25 text-emerald-300'
+                    : 'bg-zinc-800 text-zinc-500'
+                }`}
+              >
+                {autoOcrOnDraw ? 'ON' : 'OFF'}
+              </span>
+            </button>
+
+            <div className="flex shrink-0 items-center gap-0.5 rounded-md border border-zinc-800 bg-zinc-950 p-0.5">
+              {QUICK_SHAPES.map((item) => (
+                <button
+                  key={item.shape}
+                  type="button"
+                  onClick={() => onChangeDefaultDrawShape(item.shape)}
+                  className={`rounded px-2 py-0.5 text-[11px] font-medium transition ${
+                    defaultDrawShape === item.shape
+                      ? 'bg-zinc-800 text-white'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-400">
+            {autoOcrOnDraw && (
+              <span className="shrink-0 rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 text-[10px] text-zinc-300">
+                Motor: <strong className="text-indigo-300">{activeOcrLabel}</strong>
+              </span>
+            )}
+            <span className="hidden xl:inline text-[10px] text-zinc-500">
+              Pulsa <kbd className="rounded bg-zinc-800 px-1 text-zinc-300">Esc</kbd> o{' '}
+              <kbd className="rounded bg-zinc-800 px-1 text-zinc-300">V</kbd> para Seleccionar
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Secondary Brush Options Bar */}
+      {toolMode === 'brush' && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-800/80 bg-zinc-900/80 px-4 py-1.5 text-xs">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="text-[11px] font-semibold tracking-wider text-emerald-400 uppercase">
+              Pincel · {activeBrushLayerName}
+            </span>
+
+            <div className="flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-950 p-0.5">
+              {BRUSH_MODES.map((item) => (
+                <button
+                  key={item.mode}
+                  type="button"
+                  onClick={() => onChangeBrushConfig({ mode: item.mode })}
+                  className={`flex items-center gap-1.5 rounded px-2 py-0.5 text-[11px] font-medium transition ${
+                    brushConfig.mode === item.mode
+                      ? 'bg-zinc-800 text-white'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <span className={`h-3 w-3 rounded-full border ${item.swatchClass}`} />
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </div>
+
+            <label className="flex items-center gap-2 text-[11px] text-zinc-400">
+              <span>Tamaño</span>
+              <input
+                type="range"
+                min={5}
+                max={80}
+                value={brushConfig.size}
+                onChange={(e) => onChangeBrushConfig({ size: Number(e.target.value) })}
+                className="w-24 accent-emerald-500"
+              />
+              <span className="min-w-8 font-mono text-zinc-200">{brushConfig.size}px</span>
+            </label>
+
+            <label className="flex items-center gap-2 text-[11px] text-zinc-400">
+              <span>Opacidad</span>
+              <input
+                type="range"
+                min={15}
+                max={100}
+                value={Math.round(brushConfig.opacity * 100)}
+                onChange={(e) =>
+                  onChangeBrushConfig({ opacity: Number(e.target.value) / 100 })
+                }
+                className="w-20 accent-emerald-500"
+              />
+              <span className="min-w-8 font-mono text-zinc-200">
+                {Math.round(brushConfig.opacity * 100)}%
+              </span>
+            </label>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={brushStrokeCount === 0}
+              onClick={onUndoBrushStroke}
+              title="Deshacer último trazo en esta capa (Ctrl+Z)"
+              className="flex items-center gap-1 rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-[11px] text-zinc-200 transition hover:bg-zinc-800 disabled:opacity-40"
+            >
+              <Undo2 className="h-3 w-3" />
+              <span>Deshacer ({brushStrokeCount})</span>
+            </button>
+            <button
+              type="button"
+              disabled={brushStrokeCount === 0}
+              onClick={onClearBrushStrokes}
+              title="Limpiar trazos de la capa Pincel activa"
+              className="flex items-center gap-1 rounded border border-zinc-800 bg-zinc-950 px-2 py-1 text-[11px] text-zinc-400 transition hover:border-rose-800 hover:text-rose-300 disabled:opacity-40"
+            >
+              <Trash2 className="h-3 w-3" />
+              <span>Limpiar</span>
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

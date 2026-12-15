@@ -1,0 +1,171 @@
+# Manga Typer & AI Editor — Documentación Técnica y Handoff
+
+> **Estado del proyecto:** Activo y desplegado en producción en Cloudflare Pages (`https://manga-typer.pages.dev`).  
+> **Repositorio:** `https://github.com/LeandroReyes004/manga-typer.git`  
+> **Última actualización:** Diciembre 2026
+
+Este documento resume la arquitectura, decisiones técnicas, módulos implementados y reglas invariantes del proyecto **Manga Typer & AI Editor** para que cualquier desarrollador o colaborador pueda continuar el desarrollo sin perder contexto.
+
+---
+
+## 1. Arquitectura Modular y Regla Invariante de `src/core/`
+
+El proyecto sigue una separación estricta en tres capas para que el núcleo tipográfico sea **100 % portable** (reutilizable en extensiones de navegador, Node.js o plugins de Adobe Photoshop UXP):
+
+1. **`src/core/` (Núcleo Puro — CERO DOM / CERO React):**
+   - Validado de forma aislada con `tsconfig.core.json` (`"lib": ["ES2022"]`, `"types": []`) mediante `npm run typecheck:core`.
+   - **Nunca** debe importar `window`, `document`, `HTMLCanvasElement`, `React`, `Konva` ni APIs del navegador.
+   - Contiene:
+     - `src/core/types/project-profile.ts`: Tipos de `ProjectProfile`, `RoleStyleRule`, `BubbleRole` (`dialogue`, `shout`, `whisper`, `thought`, `narration`, `sfx`, `floating`), `TextGradientFill` (`linear` 0°–360° y `radial` de 2–3 paradas), `BrushStroke`, `BalloonNode` y validador de perfiles JSON.
+     - `src/core/types/layers.ts`: Modelo de capas dinámicas (`CanvasLayer`, Z-order, visibilidad, opacidad, bloqueo, creación/eliminación/reordenado).
+     - `src/core/engine/line-breaker.ts`: Algoritmo de saltos de línea óptimos (evita palabras huérfanas y genera siluetas tipo diamante para globos).
+     - `src/core/engine/auto-fit.ts`: Búsqueda binaria para ajustar texto al área útil de globos elípticos, rectangulares, nubes y picos (cuerdas geométricas + escala manual `fontScale`).
+     - `src/core/drivers/render-driver.ts`: Contrato abstracto `IRenderDriver` e `ITextMeasurer` para desacoplar Konva de la lógica tipográfica.
+
+2. **`src/services/` (Adaptadores del Navegador, Almacenamiento e IA):**
+   - `konva-render-driver.ts`: Implementación de `IRenderDriver` sobre **Konva.js** (render de imagen Raw, Inpainting, capas raster/pincel con trama screentone, degradados en texto, guías interactivas, pan con `Space`/rueda central, dibujo continuo de globos con filtro anti-clic `< 24x18px` y exportación a resolución nativa).
+   - `canvas-measurer.ts`: Medidor real de texto en `Canvas2D` implementando `ITextMeasurer`.
+   - `font-resolver.ts`: Estrategia híbrida de fuentes (**Local Font Access API → Fuentes cargadas por el usuario `.ttf/.otf/.woff2` → Sistema → CDN/Google Fonts**).
+   - `canvas-inpainter.ts`: Limpieza automática sin Python:
+     - Detecta si existe un globo cerrado de color sólido (muestreo del anillo interior 8–12%) vs. trama/screentone (*patch-cloning*) vs. **texto flotante sobre fondo pintado/oscuro**.
+     - En fondos ilustrados o sin globo blanco cerrado, **nunca rellena de blanco**: aplica difusión bilineal desde los 4 bordes (**Coons patch**) + suavizado elíptico para preservar el arte original.
+   - `local-ocr-worker.ts` y `local-ocr-service.ts`: Web Worker perezoso con `tesseract.js` (`jpn_vert`, `kor`, `eng`), `OffscreenCanvas`, escalado 2x en globos pequeños, **auto-inversión de texto claro sobre fondo oscuro**, binarización nítida y `tessedit_pageseg_mode: 6`. Libera RAM terminando el worker cuando no se usa.
+   - `nvidia-nim-client.ts`: Cliente unificado para **NVIDIA NIM API** (`/nvidia-api/v1/chat/completions`).
+   - `gemini-text-translator.ts`: Cliente directo para **Google Gemini (`gemini-2.5-flash`)** en modo solo texto y modo Vision Recortes.
+   - `ai-pipeline.ts`: Orquestador de los 3 modos de ejecución (`browser-hybrid`, `backend-server`, `local-demo`), cola secuencial FIFO y memoria de fallback.
+   - `project-session-storage.ts`: Persistencia automática de capítulos multi-página en **IndexedDB** + exportación/importación `.mtyper.json`.
+   - `chapter-exporter.ts`: Renderizado en resolución original y empaquetado de capítulos completos en `.zip` (`jszip`).
+   - `profile-storage.ts`: Gestión y persistencia de perfiles tipográficos personalizados y fuentes locales.
+   - `script-exporter.ts`: Exportación e importación de guiones en `.txt`, `.md` y `.csv` (UTF-8 BOM) para revisión y corrección externa.
+   - `tester-share.ts`: Codificación/decodificación de enlaces `#tester=...` y archivos `.mtyper-key.json`.
+
+3. **`src/components/` (Interfaz React + Tailwind CSS v4):**
+   - `EditorToolbar.tsx`: Herramientas (`Seleccionar`, `Nuevo Globo (N)` con toggle `Auto-OCR al dibujar`, `Pincel (P)`, `Mover`), selector rápido de idiomas `Origen → Destino`, selector y gestor de perfiles, subida múltiple/lote, exportación de proyecto/ZIP/guion y botón `Compartir / Tester`.
+   - `MangaCanvas.tsx`: Lienzo Konva interactivo con `Space + arrastrar` / botón central para pan rápido en webtoons largos y redimensionado en vivo.
+   - `PageNavigatorBar.tsx`: Navegador de capítulos multi-página (`Página X / N`, miniaturas, `PageUp` / `PageDown`).
+   - `LayersPanel.tsx`: Panel de capas dinámicas estilo editor gráfico.
+   - `InspectorPanel.tsx`: Edición de texto original/traducido, rol tipográfico (incluyendo **Texto Flotante / Sin Globo**), deslizador de **Escala de Fuente (`50% – 200%`)**, degradados lineales/radiales con presets (*Fuego*, *Hielo*, *Metálico*) y configuración rápida.
+   - `ProfileManagerModal.tsx`: Creación, duplicación y edición de perfiles por serie (fuentes por rol, carga de fuentes `.ttf/.otf/.woff2` y glosario de la serie).
+   - `AIPipelineModal.tsx`: Configuración de motores IA, proveedores Cloud, selector de modelos + ID personalizado, prueba de velocidad y ejecución paso a paso o completa.
+   - `ShareTesterModal.tsx`: Generación de enlaces `#tester=...`, exportación `.mtyper-key.json` e instrucciones de despliegue/túnel.
+
+---
+
+## 2. Pipeline IA Híbrido (Gemini + NVIDIA NIM + Tesseract + FastAPI)
+
+### Modos de ejecución soportados
+1. **Híbrido Sin Python (`browser-hybrid`, recomendado):**
+   - **Visión Recortes (OCR + Traducción + Rol en 1 llamada):** Recorta cada `BoundingBox` a JPEG de máx. **`384px`** (calidad `0.82`) y los envía en bloque a **NVIDIA NIM** o **Google Gemini**.
+   - **Tesseract Local + Traducción API:** Ejecuta OCR offline en Web Worker (ideal en **Inglés**, ~0.4 s) y envía solo texto plano + glosario al LLM para traducir y clasificar roles.
+2. **Servidor IA Local (`backend-server`, opcional):**
+   - Backend FastAPI en `backend/main.py` (`POST /api/ocr`, `POST /api/inpaint`, `POST /api/translate`, `GET /api/health`) con carga perezosa de `manga-ocr`, `simple-lama-inpainting` (fallback Pillow/NumPy), Gemini y NVIDIA NIM.
+3. **Demo Offline (`local-demo`):** Simulación instantánea sin red ni credenciales.
+
+### Modelos activos y optimizaciones de NVIDIA NIM
+| Uso | Modelo por defecto (Free Endpoint) | Timeout | Parámetros clave |
+| --- | --- | --- | --- |
+| Visión / OCR de recortes | `nvidia/nemotron-3.5-super-vl-120b-a12b` | `45 000 ms` (45 s) | `chat_template_kwargs: { enable_thinking: false }`, `temperature: 0.2`, `max_tokens: 1024`, recortes `384px` JPEG `0.82`, **1 reintento automático** tras 1.5 s ante timeout o `429/502/503/504` |
+| Traducción solo texto + glosario | `nvidia/riva-translate-4b-instruct-v2` | `20 000 ms` (20 s) | `chat_template_kwargs: { enable_thinking: false }`, salida JSON estructurada `[{ id, translatedText, role }]` |
+| Override manual | Input `ID de modelo personalizado` | Según modo | Persistido en `localStorage`, tiene prioridad sobre el selector |
+
+### Estabilidad, Concurrencia y Fallback
+- **Cola Secuencial FIFO (`concurrencia = 1`):** En `AIPipelineOrchestrator.runSingleBubbleAutoOcr`, dibujar múltiples globos seguidos con `Auto-OCR al dibujar` encola las llamadas de una en una para no saturar el Free Endpoint ni provocar timeouts encadenados. Siempre limpia el estado del globo en `finally`.
+- **Memoria de cuota en sesión (`geminiQuotaExhaustedInSession`):** En modo `auto-fallback` (`Gemini ↔ NVIDIA`), si Gemini responde `429`, la sesión recuerda el estado en memoria y salta directamente a NVIDIA NIM en los siguientes globos (se reinicia al cambiar la Gemini API Key).
+- **Prueba de Conexión y Velocidad:** Botón dedicado en `AIPipelineModal.tsx` (`testNvidiaModelSpeed`) que realiza un ping mínimo (`max_tokens: 16`) y reporta latencia real en ms o saturación.
+- **Sugerencia rápida para Inglés:** Al detectar idioma origen `en` con modo Visión activo, el modal sugiere cambiar en 1 clic a **Tesseract Local + Riva Translate**.
+
+### Proxy CORS para NVIDIA NIM (Local y Producción)
+NVIDIA NIM no permite llamadas directas desde el navegador por CORS. El cliente siempre llama a la ruta relativa `/nvidia-api/v1/chat/completions`:
+- **En local (`vite.config.ts`):** `server.proxy['/nvidia-api']` reenvía a `https://integrate.api.nvidia.com`.
+- **En producción (`functions/nvidia-api/[[path]].ts`):** Cloudflare Pages Function nativa que intercepta `/nvidia-api/*`, reenvía hacia `https://integrate.api.nvidia.com/*` conservando `Authorization: Bearer nvapi-...` y devuelve headers `Access-Control-Allow-Origin: *`.
+
+---
+
+## 3. Editor Multi-Página, Capas, Typesetting y Perfiles
+
+- **Capítulos Multi-Página e IndexedDB:**
+  - Subida por lote (`<input multiple>` o Drag & Drop) con ordenamiento natural (`01.jpg`, `02.jpg`, `10.jpg`).
+  - Persistencia automática por página en `IndexedDB` (`id`, `fileName`, `rawImage`, `inpaintedImage`, `balloons`, `customLayers`, `brushStrokes`).
+  - Exportación completa del estado editable a `.mtyper.json` y renderizado de capítulo final a `.zip` con todas las páginas en resolución nativa.
+- **Sistema de Capas Dinámicas (`src/core/types/layers.ts`):**
+  - Capas base (`Página Raw`, `Inpainting`, `Typesetting`, `Guías`) + capas personalizadas (`+ Capa Pincel / Redraw`, `+ Capa Texto Libre / SFX`).
+  - Control de Z-order (Subir/Bajar), opacidad (`0%–100%`), visibilidad, bloqueo (candado) y renombrado con doble clic.
+  - La herramienta **Pincel (`P`)** respeta la capa raster activa, su bloqueo y su opacidad, con modos **Blanco**, **Negro** y **Screentone** + `Ctrl+Z`.
+- **Typesetting y Texto Flotante:**
+  - Rol **`floating` ("Texto Flotante / Sin Globo")** con relleno claro, contorno oscuro grueso (`strokeWidth: 3`), `paddingRatio` compacto (`0.05`) y tamaño mínimo elevado para preservar presencia visual en webtoons.
+  - **Escala de Fuente (`50% – 200%`)** por globo en `InspectorPanel.tsx` y recálculo en vivo al redimensionar cajas en el lienzo.
+  - **Degradados (`linear` / `radial`)** por rol o por globo con presets rápidos.
+- **Perfiles por Serie:**
+  - Presets incluidos: *Shōnen Acción Clásico*, *Seinen Noir* y *Webtoon Moderno*.
+  - Creación/duplicación desde la barra superior, fuentes personalizadas `.ttf/.otf/.woff2`, glosario integrado por serie y exportación/importación `.profile.json`.
+
+---
+
+## 4. Guiones de Traducción y Modo Tester
+
+- **Exportación e Importación de Guiones (`src/services/script-exporter.ts`):**
+  - Exporta página actual o capítulo completo en **TXT / Markdown** (agrupado por página y numerado `#1 [Rol]`) o **CSV con BOM UTF-8** (compatible directo con Excel sin corromper tildes ni `ñ`).
+  - Importa correcciones desde `.txt` o `.csv` reinyectando las traducciones por página e ID sin alterar las coordenadas en el lienzo.
+- **Selector Rápido de Idiomas:** Visible directamente en `EditorToolbar.tsx` (`Idioma: Origen → Destino`) sincronizado con `localStorage` y `AIPipelineModal.tsx`.
+- **Compartir / Modo Tester (`src/services/tester-share.ts` y `ShareTesterModal.tsx`):**
+  - Genera un enlace `#tester=...` (base64 URL-safe) o descarga un archivo `tester-config.mtyper-key.json` con proveedor, API keys, modelo, idiomas y perfil activo.
+  - Al abrir la URL o soltar el archivo `.mtyper-key.json`, la app auto-configura `localStorage` y limpia el hash de la URL inmediatamente.
+  - **Seguridad:** `*.mtyper-key.json` está excluido en `.gitignore` para evitar fugas accidentales de claves.
+
+---
+
+## 5. Comandos de Desarrollo, Pruebas y Despliegue
+
+```bash
+# Instalar dependencias
+npm install
+
+# Desarrollo local (puerto por defecto 5185, con proxy /nvidia-api integrado)
+npm run dev
+
+# Verificar pureza de src/core/ (sin DOM ni React)
+npm run typecheck:core
+
+# Ejecutar suite de tests unitarios (Vitest: 5 archivos, 18 pruebas)
+npm test
+
+# Verificación completa de tipos + bundle de producción en dist/
+npm run build
+
+# Desplegar a Cloudflare Pages (incluye functions/nvidia-api/[[path]].ts)
+npm run deploy:cf
+```
+
+---
+
+## 6. Estructura del Repositorio
+
+```text
+├── functions/
+│   └── nvidia-api/[[path]].ts      # Proxy CORS nativo en Cloudflare Pages
+├── backend/                        # Backend opcional Python (FastAPI)
+│   ├── main.py                     # /api/health, /api/ocr, /api/inpaint, /api/translate
+│   ├── requirements.txt
+│   └── .env.example
+├── src/
+│   ├── core/                       # Lógica pura TS (0 DOM, validada por tsconfig.core.json)
+│   │   ├── drivers/render-driver.ts
+│   │   ├── engine/{auto-fit,line-breaker}.ts (+ tests)
+│   │   └── types/{layers,project-profile}.ts (+ tests)
+│   ├── services/                   # Konva, OCR Worker, Inpainter, Gemini, NVIDIA NIM, IndexedDB, ZIP, Guiones
+│   ├── components/                 # UI React + Tailwind CSS v4
+│   └── data/presets/               # Perfiles JSON iniciales
+├── PROJECT_HANDOFF.md              # Este documento de continuidad técnica
+├── README.md                       # Guía rápida de instalación y uso
+├── tsconfig.core.json              # Regla estricta sin DOM para src/core/
+├── tsconfig.json
+└── vite.config.ts                  # Alias (@core, @services, @components, @data) + Proxy /nvidia-api
+```
+
+---
+
+## 7. Notas para Futuros Colaboradores
+
+- **Invariante obligatorio:** Antes de abrir un PR o desplegar, ejecutar siempre `npm test` y `npm run build` (que incluye `tsconfig.core.json`).
+- **Nunca guardar claves reales en el repo:** Las claves (`nvapi-...`, `AIzaSy...`) solo viven en `localStorage` del usuario, en `backend/.env` (ignorado por Git) o en archivos `.mtyper-key.json` compartidos fuera del control de versiones.
+- **Estado de despliegue en Cloudflare Pages:** Proyecto `manga-typer` (`https://manga-typer.pages.dev`). Cada cambio en `functions/` o `src/` se publica con `npm run deploy:cf`.
