@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Guía Visual de Uso — Manga Typer &amp; AI Editor</title>
+  <style>
+    :root {
+      --bg: #09090b;
+      --surface: #121217;
+      --surface-2: #181820;
+      --border: #272732;
+      --text: #f4f4f6;
+      --muted: #a1a1b2;
+      --accent: #6366f1;
+      --accent-soft: rgba(99, 102, 241, 0.14);
+      --emerald: #10b981;
+      --amber: #f59e0b;
+      --sky: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    .container {
+      max-width: 1060px;
+      margin: 0 auto;
+      padding: 32px 24px 72px;
+    }
+    header.hero {
+      background: linear-gradient(135deg, #16162a 0%, #111118 65%, #0f1b24 100%);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 30px 32px;
+      margin-bottom: 28px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+    }
+    .hero h1 { margin: 0 0 8px; font-size: 28px; letter-spacing: -0.02em; }
+    .hero p { margin: 0; color: var(--muted); max-width: 680px; }
+    .print-btn {
+      background: var(--accent);
+      color: #fff;
+      border: 0;
+      border-radius: 10px;
+      padding: 10px 18px;
+      font-weight: 600;
+      cursor: pointer;
+      font-size: 14px;
+    }
+    .print-btn:hover { filter: brightness(1.1); }
+    nav.toc {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px 20px;
+      margin-bottom: 30px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 14px;
+    }
+    nav.toc a {
+      color: #c7d2fe;
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 500;
+      padding: 4px 10px;
+      border-radius: 8px;
+      background: rgba(99, 102, 241, 0.1);
+    }
+    nav.toc a:hover { background: rgba(99, 102, 241, 0.25); }
+    section.card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 26px 28px;
+      margin-bottom: 24px;
+      page-break-inside: avoid;
+    }
+    section.card h2 {
+      margin: 0 0 12px;
+      font-size: 21px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 28px;
+      height: 28px;
+      padding: 0 8px;
+      border-radius: 8px;
+      background: var(--accent);
+      color: #fff;
+      font-size: 13px;
+      font-weight: 700;
+    }
+    .shot {
+      margin: 16px 0 18px;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid #2e2e3d;
+      background: #050507;
+      box-shadow: 0 12px 30px rgba(0,0,0,0.45);
+    }
+    .shot img {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+    .shot figcaption {
+      padding: 8px 14px;
+      font-size: 12px;
+      color: var(--muted);
+      background: #0d0d12;
+      border-top: 1px solid #23232e;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 14px;
+      margin-top: 12px;
+    }
+    .box {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+    .box h3 { margin: 0 0 6px; font-size: 15px; color: #e4e4f0; }
+    .box p, .box li { margin: 4px 0; font-size: 13.5px; color: #c7c7d6; }
+    ul, ol { padding-left: 20px; margin: 8px 0; }
+    li { margin-bottom: 6px; }
+    kbd {
+      display: inline-block;
+      padding: 1px 6px;
+      font-size: 12px;
+      font-family: Consolas, monospace;
+      color: #fff;
+      background: #252534;
+      border: 1px solid #3f3f54;
+      border-radius: 5px;
+    }
+    .tip {
+      margin-top: 14px;
+      padding: 12px 16px;
+      border-radius: 10px;
+      border-left: 4px solid var(--emerald);
+      background: rgba(16, 185, 129, 0.08);
+      font-size: 13.5px;
+      color: #d1fae5;
+    }
+    .warn {
+      margin-top: 14px;
+      padding: 12px 16px;
+      border-radius: 10px;
+      border-left: 4px solid var(--amber);
+      background: rgba(245, 158, 11, 0.08);
+      font-size: 13.5px;
+      color: #fef3c7;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 12px;
+      font-size: 13.5px;
+    }
+    th, td {
+      text-align: left;
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    th { color: #c7d2fe; background: var(--surface-2); font-size: 12.5px; text-transform: uppercase; letter-spacing: 0.04em; }
+    @media print {
+      body { background: #fff; color: #111; }
+      .print-btn, nav.toc { display: none; }
+      section.card, header.hero, .box { background: #fff; border-color: #ddd; color: #111; }
+      .hero p, .box p, .box li, .shot figcaption { color: #333; }
+      .tip { background: #ecfdf5; color: #065f46; }
+      .warn { background: #fffbeb; color: #92400e; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="hero">
+      <div>
+        <h1>Guía Visual — Manga Typer &amp; AI Editor</h1>
+        <p>Tutorial ilustrado con todas las herramientas, flujo recomendado para <strong>Cleaner → Traductor → Typer</strong> y atajos de teclado para trabajar rápido en manga y webtoon.</p>
+      </div>
+      <button class="print-btn" onclick="window.print()">Imprimir / Guardar PDF</button>
+    </header>
+
+    <nav class="toc">
+      <a href="#inicio">1. Vista General</a>
+      <a href="#globos">2. Dibujar Globos y Auto-OCR</a>
+      <a href="#pincel">3. Pincel Manual y Capas</a>
+      <a href="#ia">4. Auto-Detector y Cleaner IA Local</a>
+      <a href="#inspector">5. Inspector, Escala y Degradados</a>
+      <a href="#traduccion">6. Exportar Texto + Coordenadas (Cleaner → Typer)</a>
+      <a href="#perfiles">7. Perfiles de Serie y Fuentes Locales</a>
+      <a href="#tester">8. Cargar Clave Tester y Exportar Capítulo</a>
+      <a href="#atajos">9. Tabla de Atajos</a>
+    </nav>
+
+    <section class="card" id="inicio">
+      <h2><span class="badge">1</span> Vista General del Editor</h2>
+      <p>Al abrir <strong>Manga-Typer-AI-Editor-v0.1.0-Portable.exe</strong>, la interfaz se divide en 4 zonas principales:</p>
+      <figure class="shot">
+        <img src="./img/tutorial_01_vista_general.png" alt="Vista general de Manga Typer AI Editor" />
+        <figcaption>Espacio de trabajo completo: barra superior, tira de páginas del capítulo, panel de Capas/Globos (izquierda), Lienzo interactivo (centro) e Inspector tipográfico (derecha).</figcaption>
+      </figure>
+      <div class="grid-2">
+        <div class="box">
+          <h3>Barra Superior</h3>
+          <p>Selector de <strong>Perfil de Serie</strong>, idioma rápido (<code>Japonés / Coreano / Inglés → Español</code>), herramientas principales, botones de <strong>Auto-Detectar</strong>, <strong>Pipeline IA</strong>, <strong>Subir</strong> páginas, <strong>Traducción</strong>, exportar PNG/ZIP y guardar/abrir proyecto.</p>
+        </div>
+        <div class="box">
+          <h3>Tira de Páginas del Capítulo</h3>
+          <p>Debajo de la barra superior puedes ver todas las páginas subidas ordenadas automáticamente (<code>01.jpg</code>, <code>02.jpg</code>…). Pulsa <strong>+ Páginas</strong> para agregar más o cambia con <kbd>PageUp</kbd> / <kbd>PageDown</kbd>.</p>
+        </div>
+        <div class="box">
+          <h3>Panel Izquierdo: Capas y Globos</h3>
+          <p>Arriba controlas las <strong>Capas del Lienzo</strong> (orden, opacidad, ojo, candado, y botones para añadir capas de Pincel o Texto/SFX). Abajo ves la lista numerada de todos los <strong>Globos</strong> de la página.</p>
+        </div>
+        <div class="box">
+          <h3>Panel Derecho: Inspector</h3>
+          <p>Muestra el motor <strong>Auto-Fit</strong> (tamaño óptimo y líneas sin huérfanas), el botón <strong>Limpiar / Re-limpiar solo este globo</strong>, el rol tipográfico, la <strong>Escala de Fuente</strong>, el texto traducido en vivo y colores/degradados.</p>
+        </div>
+      </div>
+      <div class="warn">
+        <strong>Primer inicio en Windows:</strong> Si Windows SmartScreen dice <em>"Windows protegió su PC"</em>, haz clic en <strong>Más información → Ejecutar de todas formas</strong>. La primera vez que uses la IA local, descargará automáticamente los modelos ONNX a tu PC y luego funcionará 100% offline.
+      </div>
+    </section>
+
+    <section class="card" id="globos">
+      <h2><span class="badge">2</span> Herramientas de Selección, Nuevo Globo y Mover</h2>
+      <figure class="shot">
+        <img src="./img/tutorial_02_herramienta_globo.png" alt="Barra de herramientas con Nuevo Globo y Auto-OCR" />
+        <figcaption>Cuando activas <strong>Nuevo Globo (N)</strong> aparece la sub-barra azul con <strong>Auto-OCR al dibujar</strong> y la geometría del globo.</figcaption>
+      </figure>
+      <ul>
+        <li><strong>Seleccionar (<kbd>V</kbd> o <kbd>Esc</kbd>):</strong> Haz clic en cualquier globo para moverlo, girarlo o estirar sus esquinas. El tamaño de letra se recalcula automáticamente en vivo al cambiar el tamaño de la caja.</li>
+        <li><strong>Nuevo Globo (<kbd>N</kbd>):</strong> Arrastra el ratón sobre cada diálogo o SFX para encerrarlo. La herramienta se queda activa para marcar varios globos seguidos sin cambiar de botón. (Los clics accidentales menores a 24×18 px se ignoran automáticamente).
+          <ul>
+            <li><strong>Auto-OCR al dibujar (ON/OFF):</strong> Si está en <strong>ON</strong>, apenas sueltas el ratón la app lee el texto de ese recorte al instante.</li>
+            <li><strong>Forma rápida:</strong> Elige entre <em>Elipse</em> (diálogo), <em>Rectángulo</em> (narración/texto flotante), <em>Picos</em> (grito) o <em>Nube</em> (pensamiento).</li>
+          </ul>
+        </li>
+        <li><strong>Mover Lienzo (<kbd>H</kbd>):</strong> Arrastra para desplazarte por capítulos largos de webtoon. <strong>Truco rápido:</strong> mantén presionada la <kbd>Barra Espaciadora</kbd> + arrastrar (o el botón central/rueda del ratón) para mover el lienzo sin soltar <em>Nuevo Globo</em> ni <em>Pincel</em>.</li>
+      </ul>
+    </section>
+
+    <section class="card" id="pincel">
+      <h2><span class="badge">3</span> Pincel Manual de Limpieza y Capas Dinámicas</h2>
+      <figure class="shot">
+        <img src="./img/tutorial_03_pincel_limpieza.png" alt="Sub-barra del Pincel Manual de Limpieza" />
+        <figcaption>Al pulsar <strong>Pincel (P)</strong> se habilita el modo retoque sobre la capa raster activa (encima de la limpieza IA y debajo del texto).</figcaption>
+      </figure>
+      <div class="grid-2">
+        <div class="box">
+          <h3>Modos del Pincel (<kbd>P</kbd>)</h3>
+          <ul>
+            <li><strong>Blanco:</strong> Tapa restos de letras dentro de globos blancos.</li>
+            <li><strong>Negro:</strong> Retoca fondos oscuros o bordes de viñeta.</li>
+            <li><strong>Trama Screentone:</strong> Pinta un patrón de puntos halftone ideal para manga en blanco y negro.</li>
+            <li><strong>Tamaño (5px–80px) y Opacidad:</strong> Ajusta el grosor y suavidad del trazo. Usa <kbd>Ctrl+Z</kbd> para deshacer el último trazo.</li>
+          </ul>
+        </div>
+        <div class="box">
+          <h3>Sistema de Capas (Panel Izquierdo)</h3>
+          <ul>
+            <li><strong>+ Pincel / Redraw:</strong> Crea capas extra de retoque separadas.</li>
+            <li><strong>+ Texto / SFX:</strong> Crea capas dedicadas para onomatopeyas o carteles.</li>
+            <li><strong>Controles por capa:</strong> Flechas <code>↑ ↓</code> (orden), <strong>Candado</strong> (bloquea para no pintar por accidente), <strong>Ojo</strong> (oculta/muestra), deslizador de <strong>Opacidad</strong> y <strong>doble clic</strong> en el nombre para renombrar.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" id="ia">
+      <h2><span class="badge">4</span> Auto-Detector Local, Cleaner IA (LaMa-Manga) y Pipeline IA</h2>
+      <figure class="shot">
+        <img src="./img/tutorial_05_pipeline_ia.png" alt="Modal de configuración de Pipeline IA y Cleaner Local" />
+        <figcaption>Pulsa el ícono de ajustes junto a <strong>Pipeline IA</strong> para elegir el modelo Cleaner local, filtros del Auto-Detector, proveedor de traducción y Glosario.</figcaption>
+      </figure>
+      <ol>
+        <li><strong>Botón Auto-Detectar (azul en barra superior):</strong> Escanea toda la página localmente en C++ (<strong>RT-DETR-v2 + RapidOCR</strong>), detecta globos de diálogo, texto flotante y SFX, ignora marcas de agua/créditos y lee el texto en Inglés, Coreano o Japonés sin subir imágenes a internet.</li>
+        <li><strong>Cleaner IA Local Especializado en Manga/Webtoon:</strong>
+          <ul>
+            <li><strong>LaMa-Manga FP16 (~104 MB — Recomendado):</strong> La mejor calidad para webtoon a color, fondos pintados, cielos y cabello (~3 segundos por zona en CPU).</li>
+            <li><strong>AOT-Manga (~22 MB — Rápido):</strong> Más ligero y veloz (~1.3s), muy nítido en líneas de manga.</li>
+            <li><strong>Solo Letras (Rec.) vs. Caja Completa:</strong> <em>Solo Letras</em> detecta únicamente los trazos de la tipografía para no dañar cabello ni ropa; si un SFX muy grande deja algún borde, usa <strong>Expansión de máscara (+10px o +16px)</strong> o prueba <em>Caja Completa</em>.</li>
+            <li><strong>Modo Híbrido Inteligente:</strong> Limpia globos blancos lisos en menos de 1 ms y reserva la IA neuronal solo para fondos con arte, degradados o SFX.</li>
+          </ul>
+        </li>
+        <li><strong>Glosario de la Serie:</strong> Escribe nombres fijos (ej. <code>Kurogane = Kurogane</code>) para que la IA respete siempre los nombres de personajes y técnicas al traducir.</li>
+      </ol>
+      <div class="tip">
+        <strong>Limpieza puntual sin rehacer toda la página:</strong> Selecciona cualquier globo y pulsa <strong>"Limpiar / Re-limpiar solo este globo"</strong> en el panel derecho (Inspector) para volver a pasar LaMa-Manga únicamente sobre ese recuadro.
+      </div>
+    </section>
+
+    <section class="card" id="inspector">
+      <h2><span class="badge">5</span> Inspector Tipográfico: Auto-Fit, Escala y Degradados</h2>
+      <p>Cuando seleccionas un globo en el lienzo (o en la lista izquierda), el panel derecho te da control total sin pelear con márgenes:</p>
+      <div class="grid-2">
+        <div class="box">
+          <h3>Auto-Fit y Escala de Fuente</h3>
+          <ul>
+            <li>Calcula automáticamente el tamaño de letra ideal con búsqueda binaria y evita palabras huérfanas.</li>
+            <li>Usa el deslizador <strong>Escala de Fuente (50% – 200%)</strong> para agrandar o achicar rápidamente el texto de ese globo específico.</li>
+            <li>Pulsa <strong>"Aplicar estilo Texto Flotante / Sin Globo"</strong> en webtoons para poner letra blanca con contorno oscuro grueso y legibilidad inmediata sobre arte.</li>
+          </ul>
+        </div>
+        <div class="box">
+          <h3>Roles y Degradados (SFX / Ataques)</h3>
+          <ul>
+            <li>Cambia el <strong>Rol Tipográfico</strong> (<em>Diálogo, Grito, Pensamiento, Susurro, Narración, Texto Flotante, SFX, Cartel</em>) para aplicar al instante su fuente y estilo.</li>
+            <li>En la sección inferior del Inspector activa <strong>Relleno Degradado</strong> (lineal 0°–360° o radial) con presets listos de manga (<em>Fuego/Ataque</em>, <em>Hielo/Energía</em>, <em>Metálico</em>) o colores libres.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" id="traduccion">
+      <h2><span class="badge">6</span> Flujo Cleaner → Traductor → Typer (Exportar Texto + Coordenadas)</h2>
+      <figure class="shot">
+        <img src="./img/tutorial_04_menu_traduccion.png" alt="Menú de Traducción con exportación de guion y coordenadas" />
+        <figcaption>Menú <strong>Traducción</strong>: exporta texto + coordenadas exactas para que el Typer no tenga que redibujar cajas.</figcaption>
+      </figure>
+      <ol>
+        <li><strong>Paso 1 (Quien extrae / limpia):</strong> Sube el capítulo raw, ejecuta <strong>Auto-Detectar</strong> (y corrige/borra alguna caja si hace falta). Luego entra a <strong>Traducción → Guion + Coordenadas Typer (<code>.mtyper-layout.json</code>)</strong> (o <strong>Tabla Excel + Coordenadas <code>.csv</code></strong> si un traductor va a editarlo en Excel).</li>
+        <li><strong>Paso 2 (Quien traduce):</strong> Puede traducir directamente dentro de la app con <strong>Pipeline IA</strong>, o abrir el <code>.csv</code> en Excel / el <code>.txt</code> en Bloc de Notas y rellenar la columna de traducción.</li>
+        <li><strong>Paso 3 (Quien hace el Typesetting):</strong> Abre la app, sube las <strong>páginas ya limpias</strong> (sin cajas dibujadas) y pulsa <strong>Traducción → Importar Guion / Coordenadas (<code>.json</code> / <code>.csv</code> / <code>.txt</code>)</strong>.</li>
+        <li><strong>Resultado automático:</strong> La app coloca <strong>todos los globos en sus coordenadas exactas</strong> (y si la imagen limpia tiene otra resolución, reescala automáticamente todas las posiciones proporcionalmente). El Typer solo hace pequeños ajustes finos y exporta.</li>
+      </ol>
+    </section>
+
+    <section class="card" id="perfiles">
+      <h2><span class="badge">7</span> Perfiles por Serie y Fuentes Locales (.ttf / .otf / .woff2)</h2>
+      <figure class="shot">
+        <img src="./img/tutorial_06_perfiles_fuentes.png" alt="Gestor de Perfiles de Serie y Fuentes Locales" />
+        <figcaption>Pulsa el botón <strong>+</strong> junto al selector de perfil para crear perfiles propios por obra con fuentes personalizadas y glosario.</figcaption>
+      </figure>
+      <ul>
+        <li>Cada serie guarda su propio <strong>Idioma origen</strong>, <strong>Dirección de lectura</strong> (Manga RTL o Webtoon), <strong>Glosario</strong> y las fuentes exactas para los 8 roles tipográficos.</li>
+        <li>Pulsa <strong>Cargar Fuente Local (.ttf / .otf / .woff2)</strong> para instalar fuentes de scanlation (como <em>CC Wild Words</em>, <em>Anime Ace</em>, etc.) directamente en la app; quedan guardadas de forma permanente.</li>
+        <li>Usa <strong>Exportar <code>.profile.json</code></strong> e <strong>Importar</strong> para compartir el mismo estilo tipográfico entre todo el equipo de una serie.</li>
+      </ul>
+    </section>
+
+    <section class="card" id="tester">
+      <h2><span class="badge">8</span> Compartir Clave Tester, Guardar Proyecto y Exportar Capítulo</h2>
+      <figure class="shot">
+        <img src="./img/tutorial_07_compartir_tester.png" alt="Modal de Paquete Tester" />
+        <figcaption>Botón <strong>Tester</strong>: permite compartir o cargar un archivo <code>.mtyper-key.json</code> para configurar la API Key en 1 segundo.</figcaption>
+      </figure>
+      <div class="grid-2">
+        <div class="box">
+          <h3>Configurar API Key Rápida (Tester)</h3>
+          <p>Si recibiste un archivo <code>.mtyper-key.json</code> junto al <code>.exe</code>, solo <strong>arrástralo dentro de la ventana</strong> (o cárgalo desde <strong>Tester → Cargar .mtyper-key.json</strong>). Quedará lista tu API Key de traducción, modelo e idiomas al instante.</p>
+        </div>
+        <div class="box">
+          <h3>Botones de Guardado y Exportación (Derecha de Traducción)</h3>
+          <ul>
+            <li><strong>Descargar PNG (flecha verde):</strong> Exporta la página actual en resolución original.</li>
+            <li><strong>Exportar Capítulo ZIP (caja verde):</strong> Renderiza y descarga <strong>todas las páginas</strong> del capítulo en un <code>.zip</code> (<code>01.png</code>, <code>02.png</code>…).</li>
+            <li><strong>Guardar Proyecto (disquete azul):</strong> Guarda el archivo completo <code>.mtyper.json</code> (imágenes, capas, pincel y globos) para retomarlo luego.</li>
+            <li><strong>Abrir Proyecto (carpeta amarilla):</strong> Carga un <code>.mtyper.json</code> guardado. (Además todo se autoguarda en IndexedDB mientras trabajas).</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" id="atajos">
+      <h2><span class="badge">9</span> Resumen de Atajos de Teclado</h2>
+      <table>
+        <thead>
+          <tr><th>Atajo</th><th>Acción</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><kbd>V</kbd> o <kbd>Esc</kbd></td><td>Herramienta <strong>Seleccionar</strong> (mover / redimensionar globos)</td></tr>
+          <tr><td><kbd>N</kbd> o <kbd>B</kbd></td><td>Herramienta <strong>Nuevo Globo</strong> (dibujar varios seguidos)</td></tr>
+          <tr><td><kbd>P</kbd></td><td>Herramienta <strong>Pincel Manual</strong> de limpieza (Blanco / Negro / Screentone)</td></tr>
+          <tr><td><kbd>H</kbd></td><td>Herramienta <strong>Mover Lienzo</strong></td></tr>
+          <tr><td><kbd>Espacio</kbd> + Arrastrar / Rueda</td><td>Desplazar lienzo temporalmente sin cambiar de herramienta</td></tr>
+          <tr><td><kbd>Rueda del ratón</kbd></td><td>Zoom / desplazamiento vertical en el lienzo</td></tr>
+          <tr><td><kbd>Ctrl</kbd> + <kbd>Z</kbd></td><td>Deshacer último trazo de pincel</td></tr>
+          <tr><td><kbd>Supr</kbd> / <kbd>Backspace</kbd></td><td>Eliminar el globo seleccionado</td></tr>
+          <tr><td><kbd>PageUp</kbd> / <kbd>PageDown</kbd></td><td>Ir a la página anterior / siguiente del capítulo</td></tr>
+        </tbody>
+      </table>
+    </section>
+  </div>
+</body>
+</html>
