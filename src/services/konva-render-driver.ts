@@ -1,6 +1,6 @@
 import Konva from 'konva';
 import { sampleBalloonFillColorFromImage } from './canvas-inpainter';
-import { computeKonvaTextBoxGeometry } from './text-box-geometry';
+import { buildCanvasFontStack, computeKonvaTextBoxGeometry } from './text-box-geometry';
 import type {
   CanvasToolMode,
   ExportOptions,
@@ -801,40 +801,46 @@ export class KonvaRenderDriver implements IRenderDriver {
         .filter(Boolean)
         .join(' ');
 
-      const textGeom = computeKonvaTextBoxGeometry(
-        bubble.bbox,
-        layout,
-        style.textAlign,
-        style.strokeWidth ?? 0,
-      );
-
-      const fillAttrs = buildTextGradientAttrs(
-        style.fillGradient,
-        textGeom.width,
-        textGeom.gradientHeight,
-        style.fill,
-      );
-
       if (bubble.translatedText.trim().length > 0) {
-        textGroup.add(
-          new Konva.Text({
-            x: textGeom.x,
-            y: textGeom.y,
-            width: textGeom.width,
-            text: layout.lines.join('\n'),
-            fontFamily: `"${resolvedFontFamily}", ${style.font.fallbacks.join(', ')}`,
-            fontSize: layout.fontSize,
-            fontStyle: fontStyleStr || 'normal',
-            lineHeight: style.lineHeight,
-            letterSpacing: style.letterSpacing,
-            align: style.textAlign,
-            stroke: style.strokeColor,
-            strokeWidth: style.strokeWidth ?? 0,
-            fillAfterStrokeEnabled: true,
-            wrap: 'none',
-            ...fillAttrs,
-          }),
+        const fontStack = buildCanvasFontStack(resolvedFontFamily, style.font.fallbacks);
+        const textNode = new Konva.Text({
+          text: layout.lines.join('\n'),
+          fontFamily: fontStack,
+          fontSize: layout.fontSize,
+          fontStyle: fontStyleStr || 'normal',
+          lineHeight: style.lineHeight,
+          letterSpacing: style.letterSpacing,
+          align: style.textAlign,
+          stroke: style.strokeColor,
+          strokeWidth: style.strokeWidth ?? 0,
+          fillAfterStrokeEnabled: true,
+          wrap: 'none',
+        });
+
+        // Measure Konva's own natural line width BEFORE setting fixed `width` so Konva._setTextData
+        // can NEVER split or truncate the last character ("SIDO", "Chapter 77") even if a fallback font is wider.
+        const konvaNaturalWidth = textNode.width();
+        const textGeom = computeKonvaTextBoxGeometry(
+          bubble.bbox,
+          layout,
+          style.textAlign,
+          style.strokeWidth ?? 0,
+          konvaNaturalWidth,
         );
+        const fillAttrs = buildTextGradientAttrs(
+          style.fillGradient,
+          textGeom.width,
+          textGeom.gradientHeight,
+          style.fill,
+        );
+
+        textNode.setAttrs({
+          x: textGeom.x,
+          y: textGeom.y,
+          width: textGeom.width,
+          ...fillAttrs,
+        });
+        textGroup.add(textNode);
       }
 
       targetTextLayer.add(textGroup);

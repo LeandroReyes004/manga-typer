@@ -42,7 +42,10 @@ export class CanvasTextMeasurer implements ITextMeasurer {
     }
 
     const cssWeight = fontWeight >= 600 ? 'bold' : 'normal';
-    ctx.font = `${fontStyle} ${cssWeight} ${fontSize}px "${fontFamily}", sans-serif`;
+    const fontStack = fontFamily.includes(',')
+      ? fontFamily
+      : `"${fontFamily.replace(/^["']|["']$/g, '')}", sans-serif`;
+    ctx.font = `${fontStyle} ${cssWeight} ${fontSize}px ${fontStack}`;
     const metrics = ctx.measureText(text);
     // Match Konva.Text._getTextWidth(), which adds `letterSpacing * text.length`
     const tracking = Math.max(0, text.length) * letterSpacing;

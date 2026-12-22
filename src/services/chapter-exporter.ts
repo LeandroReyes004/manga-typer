@@ -10,6 +10,7 @@ import {
 import type { ResolvedFontInfo } from './font-resolver';
 import { KonvaRenderDriver } from './konva-render-driver';
 import type { ChapterPage } from './project-session-storage';
+import { buildCanvasFontStack } from './text-box-geometry';
 
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -95,8 +96,9 @@ export async function exportChapterAsZip(options: ChapterZipExportOptions): Prom
         const style = resolveBubbleStyle(profile, bubble);
         const resolvedFamily =
           resolvedFonts?.[bubble.role]?.resolvedFamily ?? style.font.primaryFamily;
+        const fontStack = buildCanvasFontStack(resolvedFamily, style.font.fallbacks);
         const layout = autoFitTextToBubble(bubble, style, measurer, {
-          resolvedFontFamily: resolvedFamily,
+          resolvedFontFamily: fontStack,
         });
         return {
           bubble,

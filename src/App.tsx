@@ -49,6 +49,7 @@ import {
 } from './services/ai-pipeline';
 import { CanvasTextMeasurer } from './services/canvas-measurer';
 import { exportChapterAsZip } from './services/chapter-exporter';
+import { buildCanvasFontStack } from './services/text-box-geometry';
 import {
   fontResolver,
   type LocalFontScanResult,
@@ -805,9 +806,10 @@ export function App() {
       const style = resolveBubbleStyle(activeProfile, bubble);
       const resolvedFamily =
         resolvedFonts?.[bubble.role]?.resolvedFamily ?? style.font.primaryFamily;
+      const fontStack = buildCanvasFontStack(resolvedFamily, style.font.fallbacks);
 
       const layout = autoFitTextToBubble(bubble, style, measurer, {
-        resolvedFontFamily: resolvedFamily,
+        resolvedFontFamily: fontStack,
       });
 
       return {

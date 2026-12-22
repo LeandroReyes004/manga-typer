@@ -1,20 +1,27 @@
 import { describe, expect, it } from 'vitest';
-import { computeKonvaTextBoxGeometry } from './text-box-geometry';
+import { buildCanvasFontStack, computeKonvaTextBoxGeometry } from './text-box-geometry';
 
 describe('Konva text layout geometry (anti-clipping & centering)', () => {
-  it('expands width safely when fittedWidth + stroke exceeds innerBox so Konva never splits the final letter', () => {
+  it('builds a unified font stack for both CanvasTextMeasurer and Konva without duplicate quoting', () => {
+    const stack = buildCanvasFontStack('CC Wild Words', ['Comic Neue', 'Comic Sans MS', 'sans-serif']);
+    expect(stack).toBe('"CC Wild Words", "Comic Neue", "Comic Sans MS", sans-serif');
+    // Idempotent when already a full stack
+    expect(buildCanvasFontStack(stack, ['Comic Sans MS'])).toBe(stack);
+  });
+
+  it('expands width safely when fittedWidth or konvaNaturalWidth exceeds innerBox so "SIDO" / "Chapter 77" never clip', () => {
     const bubbleBox = { x: 100, y: 200, width: 160, height: 120, rotation: 0 };
     const layout = {
       innerBox: { x: 116, y: 212, width: 128, height: 96, rotation: 0 },
-      fittedWidth: 129.4, // 1.4px wider than innerBox (e.g. "HUBIERAS SIDO" + tracking)
+      fittedWidth: 124, // CanvasTextMeasurer predicted 124px
       fittedHeight: 48,
       fontSize: 16,
     };
 
-    const geom = computeKonvaTextBoxGeometry(bubbleBox, layout, 'center', 2);
+    // Even if Konva renders a wider fallback font (149px for "Chapter 77"), safe width covers Konva's actual width
+    const geom = computeKonvaTextBoxGeometry(bubbleBox, layout, 'center', 2, 149);
 
-    // Width strictly exceeds fittedWidth + 2*strokeWidth so Konva._setTextData never splits characters
-    expect(geom.width).toBeGreaterThanOrEqual(layout.fittedWidth + 4 + 8);
+    expect(geom.width).toBeGreaterThanOrEqual(149 + 4 + 8);
 
     // Horizontal center stays aligned with innerBox center inside the bubble group
     const innerCenterX = layout.innerBox.x - bubbleBox.x + layout.innerBox.width / 2;
