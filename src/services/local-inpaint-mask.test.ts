@@ -73,4 +73,63 @@ describe('buildOcrLineBoxesMask (frame-safe PP-OCR line masking)', () => {
     );
     expect(mask).not.toBeNull();
   });
+
+  it('expands adaptively on thick outlined letters (like #12 splash) without touching a surrounding dark frame', () => {
+    const size = 512;
+    const data = new Uint8ClampedArray(size * size * 4);
+    // Fill with purple splash background (140, 100, 195)
+    for (let i = 0; i < size * size; i += 1) {
+      data[i * 4] = 140;
+      data[i * 4 + 1] = 100;
+      data[i * 4 + 2] = 195;
+      data[i * 4 + 3] = 255;
+    }
+    const setPx = (x: number, y: number, r: number, g: number, b: number) => {
+      const p = (y * size + x) * 4;
+      data[p] = r;
+      data[p + 1] = g;
+      data[p + 2] = b;
+      data[p + 3] = 255;
+    };
+    // Draw a black frame border along bbox [100..400, 100..400]
+    for (let x = 100; x <= 400; x += 1) {
+      for (let t = 0; t < 4; t += 1) {
+        setPx(x, 100 + t, 10, 10, 10);
+        setPx(x, 397 + t, 10, 10, 10);
+      }
+    }
+    // Draw a thick black outlined glyph protrusion extending 6px past the base DBNet unclip right/top edges
+    // DBNet line box = { x: 180, y: 240, width: 120, height: 14 } -> base unclip padX=11 (x=169..311), padY=9 (y=231..263)
+    // Put a thick black outline + dot sticking out to x=316, y=227..267
+    for (let y = 227; y <= 267; y += 1) {
+      for (let x = 172; x <= 316; x += 1) {
+        if (y <= 231 || y >= 263 || x >= 311) {
+          setPx(x, y, 15, 15, 15);
+        }
+      }
+    }
+
+    const bubble = { bbox: { x: 100, y: 100, width: 300, height: 300 }, role: 'dialogue' as const };
+    const lineBoxes = [{ x: 180, y: 240, width: 120, height: 14 }];
+    const mask = buildOcrLineBoxesMask(
+      lineBoxes,
+      bubble,
+      0,
+      0,
+      512,
+      512,
+      512,
+      10,
+      { width: 512, height: 512, data },
+    );
+
+    expect(mask).not.toBeNull();
+    // Adaptive expansion MUST cover the protruding thick black outline at x=316 and y=227/267
+    expect(mask![245 * size + 316]).toBe(255);
+    expect(mask![227 * size + 240]).toBe(255);
+    expect(mask![267 * size + 240]).toBe(255);
+    // Decorative black frame at y=101 and y=399 MUST remain 0 (untouched)
+    expect(mask![101 * size + 240]).toBe(0);
+    expect(mask![399 * size + 240]).toBe(0);
+  });
 });

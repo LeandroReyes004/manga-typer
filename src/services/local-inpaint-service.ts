@@ -3,6 +3,7 @@ import {
   classifyBalloonForCleaning,
   cleanSingleBubbleOnCanvas,
   type BalloonClassification,
+  type ImageDataLike,
 } from './canvas-inpainter';
 import { errorMonitor } from './error-monitor';
 import {
@@ -581,8 +582,274 @@ function drawFullBubbleMaskOnCrop(
 }
 
 /**
+ * Estimates local clean background RGB around a text line rect (within safe interior bounds)
+ * using the median of ring samples outside all base line rects so adaptive outline expansion
+ * measures real glyph/outline thickness without confusing background color with text strokes.
+ */
+function sampleLocalLineBackground(
+  cropImgData: ImageDataLike,
+  rect: { x1: number; y1: number; x2: number; y2: number },
+  allRects: Array<{ x1: number; y1: number; x2: number; y2: number }>,
+  bounds: { minX: number; minY: number; maxX: number; maxY: number },
+): [number, number, number] | null {
+  const { width: w, height: h, data } = cropImgData;
+  const rVals: number[] = [];
+  const gVals: number[] = [];
+  const bVals: number[] = [];
+
+  const insideAny = (x: number, y: number) =>
+    allRects.some((r) => x >= r.x1 && x < r.x2 && y >= r.y1 && y < r.y2);
+
+  const pushSample = (x: number, y: number) => {
+    const ix = clamp(Math.round(x), 0, w - 1);
+    const iy = clamp(Math.round(y), 0, h - 1);
+    if (ix < bounds.minX || ix >= bounds.maxX || iy < bounds.minY || iy >= bounds.maxY) return;
+    if (insideAny(ix, iy)) return;
+    const p = (iy * w + ix) * 4;
+    rVals.push(data[p]);
+    gVals.push(data[p + 1]);
+    bVals.push(data[p + 2]);
+  };
+
+  // Sample 2 rings just outside this line rect (6px and 14px out)
+  for (const offset of [6, 14]) {
+    const xStep = Math.max(2, Math.floor((rect.x2 - rect.x1) / 14));
+    const yStep = Math.max(2, Math.floor((rect.y2 - rect.y1) / 8));
+    for (let x = rect.x1 - offset; x <= rect.x2 + offset; x += xStep) {
+      pushSample(x, rect.y1 - offset);
+      pushSample(x, rect.y2 + offset);
+    }
+    for (let y = rect.y1; y <= rect.y2; y += yStep) {
+      pushSample(rect.x1 - offset, y);
+      pushSample(rect.x2 + offset, y);
+    }
+  }
+
+  // Fallback: sample across the safe interior of the bubble outside all line rects
+  if (rVals.length < 12) {
+    const stepX = Math.max(3, Math.floor((bounds.maxX - bounds.minX) / 16));
+    const stepY = Math.max(3, Math.floor((bounds.maxY - bounds.minY) / 16));
+    for (let y = bounds.minY; y < bounds.maxY; y += stepY) {
+      for (let x = bounds.minX; x < bounds.maxX; x += stepX) {
+        pushSample(x, y);
+      }
+    }
+  }
+
+  if (rVals.length < 6) return null;
+  const median = (arr: number[]) => {
+    arr.sort((a, b) => a - b);
+    return arr[Math.floor(arr.length / 2)];
+  };
+  return [median(rVals), median(gVals), median(bVals)];
+}
+
+/**
+ * Expands a single text-line rectangle outward side-by-side based on the REAL measured
+ * glyph and outline pixels in `cropImgData`, stopping as soon as each edge lands on clean
+ * background (plus a small clean cushion) and NEVER crossing `bounds` or a solid frame/wall.
+ */
+function expandLineRectToClearOutlines(
+  cropImgData: ImageDataLike,
+  rect: { x1: number; y1: number; x2: number; y2: number },
+  allRects: Array<{ x1: number; y1: number; x2: number; y2: number }>,
+  bgRgb: [number, number, number],
+  bounds: { minX: number; minY: number; maxX: number; maxY: number },
+  maxExtraPx: number,
+  cushionPx: number,
+): { x1: number; y1: number; x2: number; y2: number } {
+  const { width: w, data } = cropImgData;
+  const [bgR, bgG, bgB] = bgRgb;
+  const bgLum = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
+
+  const isStrokePixel = (x: number, y: number): boolean => {
+    const p = (y * w + x) * 4;
+    const r = data[p];
+    const g = data[p + 1];
+    const b = data[p + 2];
+    const rgbDiff = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB);
+    const lumDiff = Math.abs(0.299 * r + 0.587 * g + 0.114 * b - bgLum);
+    return rgbDiff > 48 || lumDiff > 22;
+  };
+
+  let { x1, y1, x2, y2 } = rect;
+
+  const overlapsSiblingAt = (side: 'left' | 'right' | 'top' | 'bottom', coord: number): boolean =>
+    allRects.some((other) => {
+      if (other === rect) return false;
+      if (side === 'top' || side === 'bottom') {
+        const horizOverlap = Math.min(x2, other.x2) - Math.max(x1, other.x1) > 4;
+        return horizOverlap && coord >= other.y1 && coord < other.y2;
+      }
+      const vertOverlap = Math.min(y2, other.y2) - Math.max(y1, other.y1) > 4;
+      return vertOverlap && coord >= other.x1 && coord < other.x2;
+    });
+
+  const scanLineStats = (side: 'left' | 'right' | 'top' | 'bottom', coord: number) => {
+    let strokes = 0;
+    let total = 0;
+    if (side === 'left' || side === 'right') {
+      for (let y = y1; y < y2; y += 1) {
+        total += 1;
+        if (isStrokePixel(coord, y)) strokes += 1;
+      }
+    } else {
+      for (let x = x1; x < x2; x += 1) {
+        total += 1;
+        if (isStrokePixel(x, coord)) strokes += 1;
+      }
+    }
+    return { strokes, total, ratio: total > 0 ? strokes / total : 0 };
+  };
+
+  // Expand each side pixel-by-pixel across real glyph/outline strokes (even when thick letter
+  // outlines cover >70% of the edge, like bold outlined text on `#12`).
+  // If a side meets a sibling text line rect, bridge cleanly into it (never roll back!).
+  // Safety against solid dark walls/frames: if a side hits `maxExtraPx` (or `bounds`) without
+  // clearing AND without touching a sibling line, and the next line is STILL a dense solid wall
+  // (`ratio > 0.65`), roll back so we never chew into outer background art/frames.
+  const expandSide = (side: 'left' | 'right' | 'top' | 'bottom') => {
+    const startX1 = x1;
+    const startY1 = y1;
+    const startX2 = x2;
+    const startY2 = y2;
+
+    let expanded = 0;
+    let clearedToCleanBg = false;
+    let bridgedToSibling = false;
+
+    while (expanded < maxExtraPx) {
+      const nextCoord =
+        side === 'left'
+          ? x1 - 1
+          : side === 'right'
+            ? x2
+            : side === 'top'
+              ? y1 - 1
+              : y2;
+      if (side === 'left' && nextCoord < bounds.minX) break;
+      if (side === 'right' && nextCoord >= bounds.maxX) break;
+      if (side === 'top' && nextCoord < bounds.minY) break;
+      if (side === 'bottom' && nextCoord >= bounds.maxY) break;
+
+      if (overlapsSiblingAt(side, nextCoord)) {
+        // Reached adjacent line of the same text block -> step 1px inside it to seal any sliver
+        if (side === 'left') x1 -= 1;
+        else if (side === 'right') x2 += 1;
+        else if (side === 'top') y1 -= 1;
+        else y2 += 1;
+        bridgedToSibling = true;
+        break;
+      }
+
+      const { strokes } = scanLineStats(side, nextCoord);
+      if (strokes < 2) {
+        clearedToCleanBg = true;
+        break;
+      }
+
+      if (side === 'left') x1 -= 1;
+      else if (side === 'right') x2 += 1;
+      else if (side === 'top') y1 -= 1;
+      else y2 += 1;
+      expanded += 1;
+    }
+
+    if (bridgedToSibling) return;
+
+    // If we exhausted `maxExtraPx` without reaching clean background, verify we didn't walk
+    // into a continuous dark background wall; if so, roll back that side.
+    if (!clearedToCleanBg && expanded > 0) {
+      const probeCoord =
+        side === 'left'
+          ? Math.max(bounds.minX, x1 - 1)
+          : side === 'right'
+            ? Math.min(bounds.maxX - 1, x2)
+            : side === 'top'
+              ? Math.max(bounds.minY, y1 - 1)
+              : Math.min(bounds.maxY - 1, y2);
+      const { ratio } = scanLineStats(side, probeCoord);
+      if (ratio > 0.65) {
+        x1 = startX1;
+        y1 = startY1;
+        x2 = startX2;
+        y2 = startY2;
+        return;
+      }
+    }
+
+    // Add a small clean-background cushion (ONLY on clean background pixels, never stepping into
+    // a dark outer cutout or decorative border!)
+    for (let c = 0; c < cushionPx; c += 1) {
+      const nextCoord =
+        side === 'left'
+          ? x1 - 1
+          : side === 'right'
+            ? x2
+            : side === 'top'
+              ? y1 - 1
+              : y2;
+      if (side === 'left' && nextCoord < bounds.minX) break;
+      if (side === 'right' && nextCoord >= bounds.maxX) break;
+      if (side === 'top' && nextCoord < bounds.minY) break;
+      if (side === 'bottom' && nextCoord >= bounds.maxY) break;
+
+      const { ratio } = scanLineStats(side, nextCoord);
+      if (ratio > 0.25) break;
+
+      if (side === 'left') x1 -= 1;
+      else if (side === 'right') x2 += 1;
+      else if (side === 'top') y1 -= 1;
+      else y2 += 1;
+    }
+  };
+
+  // Expand top/bottom first so full glyph height (including punctuation like ".") is visible to left/right scans
+  expandSide('top');
+  expandSide('bottom');
+  expandSide('left');
+  expandSide('right');
+
+  return { x1, y1, x2, y2 };
+}
+
+/** Paints a softly rounded rectangle into a binary mask (`0`/`255`) so LaMa avoids sharp 90° corner seams. */
+function paintRoundedRectMask(
+  mask: Uint8Array,
+  size: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  radius: number,
+): void {
+  const rw = x2 - x1;
+  const rh = y2 - y1;
+  const r = clamp(Math.round(radius), 0, Math.floor(Math.min(rw, rh) / 2));
+  const rSq = r * r;
+
+  for (let y = y1; y < y2; y += 1) {
+    const row = y * size;
+    const dyTop = y1 + r - 1 - y;
+    const dyBot = y - (y2 - r);
+    const dy = dyTop > 0 ? dyTop : dyBot > 0 ? dyBot : 0;
+
+    for (let x = x1; x < x2; x += 1) {
+      if (dy > 0) {
+        const dxLeft = x1 + r - 1 - x;
+        const dxRight = x - (x2 - r);
+        const dx = dxLeft > 0 ? dxLeft : dxRight > 0 ? dxRight : 0;
+        if (dx > 0 && dx * dx + dy * dy > rSq) continue;
+      }
+      mask[row + x] = 255;
+    }
+  }
+}
+
+/**
  * Builds a frame-safe binary mask (0 or 255 in 512×512 crop coordinates) strictly limited
- * to PP-OCR detected text lines + a small margin.
+ * to PP-OCR detected text lines, expanding each side adaptively according to the REAL
+ * measured glyph/outline thickness in `cropImgData` (never fixed blind padding).
  * Leaves decorative caption frames (e.g. VERITAS), speech balloon outlines, and background art
  * completely outside the mask (`0`). Returns `null` if no safe mask can be constructed.
  */
@@ -595,6 +862,7 @@ export function buildOcrLineBoxesMask(
   cropH: number,
   size: number,
   maskPadPx: number,
+  cropImgData?: ImageDataLike,
 ): Uint8Array<ArrayBuffer> | null {
   if (!Array.isArray(lineBoxes) || lineBoxes.length === 0) return null;
 
@@ -605,10 +873,10 @@ export function buildOcrLineBoxesMask(
   const safeMargin = 14;
 
   // DBNet (`ch_PP-OCRv4_det`) outputs shrunken text-core boxes (~60% of actual glyph height).
-  // Unclip each detected line proportionally to its minor dimension so full ascenders, descenders,
-  // commas, and thick letter outlines sit cleanly inside the mask with zero leftover ghost edges,
-  // while still clamping strictly inside `frameInsetPx` so decorative frames & balloon borders stay untouched.
-  const basePadPx = clamp(Math.round(maskPadPx * 0.6), 4, 8);
+  // Base unclip covers typical glyph body proportionally; when `cropImgData` is provided,
+  // each line expands further ONLY if actual glyph/outline strokes still touch its edges,
+  // always clamped strictly inside `frameInsetPx` so frames & balloon borders stay untouched.
+  const basePadPx = clamp(Math.round(maskPadPx * 0.5), 3, 7);
   const frameInsetPx = isUnenclosed
     ? -clamp(Math.round(maskPadPx * 1.1), 8, 16)
     : clamp(Math.round(Math.min(bbox.width, bbox.height) * 0.055), 6, 14);
@@ -619,8 +887,17 @@ export function buildOcrLineBoxesMask(
   const allowedMaxY = bbox.y + bbox.height - frameInsetPx;
   if (allowedMaxX <= allowedMinX + 4 || allowedMaxY <= allowedMinY + 4) return null;
 
-  const mask = new Uint8Array(size * size);
-  let validLines = 0;
+  const cropBounds = {
+    minX: clamp(Math.floor((allowedMinX - cropX) * scaleX), safeMargin, size - safeMargin),
+    minY: clamp(Math.floor((allowedMinY - cropY) * scaleY), safeMargin, size - safeMargin),
+    maxX: clamp(Math.ceil((allowedMaxX - cropX) * scaleX), safeMargin, size - safeMargin),
+    maxY: clamp(Math.ceil((allowedMaxY - cropY) * scaleY), safeMargin, size - safeMargin),
+  };
+  if (cropBounds.maxX <= cropBounds.minX + 4 || cropBounds.maxY <= cropBounds.minY + 4) {
+    return null;
+  }
+
+  const baseRects: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
 
   for (const lb of lineBoxes) {
     if (lb.width < 3 || lb.height < 3) continue;
@@ -652,8 +929,8 @@ export function buildOcrLineBoxesMask(
     }
 
     const minorDim = Math.min(lb.width, lb.height);
-    const padX = clamp(Math.round(minorDim * 0.95), basePadPx + 8, 24);
-    const padY = clamp(Math.round(minorDim * 0.85), basePadPx + 6, 20);
+    const padX = clamp(Math.round(minorDim * 0.75), basePadPx + 4, 18);
+    const padY = clamp(Math.round(minorDim * 0.65), basePadPx + 3, 15);
 
     const px1 = clamp(lb.x - padX, allowedMinX, allowedMaxX);
     const py1 = clamp(lb.y - padY, allowedMinY, allowedMaxY);
@@ -661,22 +938,71 @@ export function buildOcrLineBoxesMask(
     const py2 = clamp(lb.y + lb.height + padY, allowedMinY, allowedMaxY);
     if (px2 - px1 < 4 || py2 - py1 < 4) continue;
 
-    const x1 = clamp(Math.floor((px1 - cropX) * scaleX), safeMargin, size - safeMargin);
-    const y1 = clamp(Math.floor((py1 - cropY) * scaleY), safeMargin, size - safeMargin);
-    const x2 = clamp(Math.ceil((px2 - cropX) * scaleX), safeMargin, size - safeMargin);
-    const y2 = clamp(Math.ceil((py2 - cropY) * scaleY), safeMargin, size - safeMargin);
+    const x1 = clamp(Math.floor((px1 - cropX) * scaleX), cropBounds.minX, cropBounds.maxX);
+    const y1 = clamp(Math.floor((py1 - cropY) * scaleY), cropBounds.minY, cropBounds.maxY);
+    const x2 = clamp(Math.ceil((px2 - cropX) * scaleX), cropBounds.minX, cropBounds.maxX);
+    const y2 = clamp(Math.ceil((py2 - cropY) * scaleY), cropBounds.minY, cropBounds.maxY);
     if (x2 - x1 < 4 || y2 - y1 < 4) continue;
 
-    for (let y = y1; y < y2; y += 1) {
-      const row = y * size;
-      for (let x = x1; x < x2; x += 1) {
-        mask[row + x] = 255;
-      }
-    }
-    validLines += 1;
+    baseRects.push({ x1, y1, x2, y2 });
   }
 
-  if (validLines === 0) return null;
+  if (baseRects.length === 0) return null;
+
+  const mask = new Uint8Array(size * size);
+  const cushionCropPx = clamp(Math.round(Math.max(scaleX, scaleY) * 3.5), 3, 6);
+
+  for (const baseRect of baseRects) {
+    let finalRect = baseRect;
+    if (cropImgData) {
+      const bgRgb = sampleLocalLineBackground(cropImgData, baseRect, baseRects, cropBounds);
+      if (bgRgb) {
+        const lineH = baseRect.y2 - baseRect.y1;
+        const maxExtraPx = clamp(Math.round(lineH * 0.55), 8, 22);
+        finalRect = expandLineRectToClearOutlines(
+          cropImgData,
+          baseRect,
+          baseRects,
+          bgRgb,
+          cropBounds,
+          maxExtraPx,
+          cushionCropPx,
+        );
+      }
+    }
+
+    const cornerR = clamp(
+      Math.round(Math.min(finalRect.x2 - finalRect.x1, finalRect.y2 - finalRect.y1) * 0.22),
+      3,
+      9,
+    );
+    paintRoundedRectMask(
+      mask,
+      size,
+      finalRect.x1,
+      finalRect.y1,
+      finalRect.x2,
+      finalRect.y2,
+      cornerR,
+    );
+  }
+
+  // Seal narrow vertical inter-line slivers (<= 10px strictly between two masked lines in the same column)
+  // so adjacent lines' outlines never get trapped in a 1-2px unmasked strip; never expands outward!
+  const maxBridgeGap = 10;
+  for (let x = cropBounds.minX; x < cropBounds.maxX; x += 1) {
+    let lastMaskY = -1;
+    for (let y = cropBounds.minY; y < cropBounds.maxY; y += 1) {
+      if (mask[y * size + x] > 127) {
+        if (lastMaskY >= 0 && y - lastMaskY > 1 && y - lastMaskY <= maxBridgeGap) {
+          for (let fy = lastMaskY + 1; fy < y; fy += 1) {
+            mask[fy * size + x] = 255;
+          }
+        }
+        lastMaskY = y;
+      }
+    }
+  }
 
   // Measure coverage inside bubble bbox (in 512×512 space) to verify the mask did not swallow the whole frame
   const bx1 = clamp(Math.floor((bbox.x - cropX) * scaleX), 0, size - 1);
@@ -768,7 +1094,17 @@ function prepareCropForAi(
     const dilatePx = Math.max(8, Math.round(maskPadPx * Math.max(scaleX, scaleY) * 0.85) + 2);
 
     const tryLineMask = () =>
-      buildOcrLineBoxesMask(lineBoxes, bubble, cropX, cropY, cropW, cropH, size, maskPadPx);
+      buildOcrLineBoxesMask(
+        lineBoxes,
+        bubble,
+        cropX,
+        cropY,
+        cropW,
+        cropH,
+        size,
+        maskPadPx,
+        cropImgData,
+      );
     const tryStrokeMask = () => buildSmartTextStrokeMask(cropImgData, bx, by, bw, bh, dilatePx);
 
     if (bubble.role === 'sfx') {
