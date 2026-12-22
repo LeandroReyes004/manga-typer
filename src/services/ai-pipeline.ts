@@ -8,6 +8,7 @@ import type {
 import { TEXT_ROLES } from '../core/types/project-profile';
 import { autoCleanBalloonsOnCanvas } from './canvas-inpainter';
 import {
+  GEMINI_MODEL,
   loadGeminiApiKey,
   saveGeminiApiKey,
   type SourceLanguageOption,
@@ -343,7 +344,7 @@ export async function checkBackendHealth(serverUrl: string): Promise<BackendHeal
     return {
       online: true,
       geminiConfigured: Boolean(data.geminiConfigured),
-      geminiModel: data.geminiModel ?? 'gemini-2.5-flash',
+      geminiModel: data.geminiModel ?? GEMINI_MODEL,
       nvidiaConfigured: Boolean(data.nvidiaConfigured),
       nvidiaModel: data.nvidiaModel ?? 'nvidia/riva-translate-4b-instruct-v2',
       mangaOcrInstalled: Boolean(data.mangaOcrInstalled),

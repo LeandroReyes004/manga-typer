@@ -29,11 +29,13 @@ load_dotenv()
 
 TextRole = Literal["dialogue", "shout", "whisper", "thought", "narration", "floating", "sfx", "sign"]
 BubbleShape = Literal["ellipse", "rectangle", "spiky", "cloud", "caption"]
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+GEMINI_MAX_OUTPUT_TOKENS = 8192
 
 app = FastAPI(
     title="Manga Typer AI Backend",
     version="1.0.0",
-    description="Modular FastAPI microservice for manga OCR, LaMa inpainting, and Gemini 2.5 Flash translation.",
+    description=f"Modular FastAPI microservice for manga OCR, LaMa inpainting, and {DEFAULT_GEMINI_MODEL} translation.",
 )
 
 cors_origins_env = os.getenv("CORS_ORIGINS", "*")
@@ -276,7 +278,7 @@ def health_check():
     return {
         "status": "ok",
         "geminiConfigured": gemini_key,
-        "geminiModel": os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+        "geminiModel": os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL),
         "nvidiaConfigured": nvidia_key,
         "nvidiaModel": os.getenv("NVIDIA_MODEL", "nvidia/riva-translate-4b-instruct-v2"),
         "mangaOcrInstalled": _is_pkg_installed("manga_ocr"),
@@ -494,11 +496,11 @@ def _translate_via_nvidia_nim(
 
 @app.post("/api/translate", response_model=TranslateResponse)
 def run_translate(payload: TranslateRequest):
+    gemini_model = os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
     if not payload.items:
-        return TranslateResponse(engine="gemini-2.5-flash", items=[])
+        return TranslateResponse(engine=gemini_model, items=[])
 
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
-    gemini_model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
     nvidia_key = os.getenv("NVIDIA_API_KEY", "").strip()
     nvidia_model = (
         (payload.nvidiaModel or "").strip()
@@ -561,15 +563,21 @@ def run_translate(payload: TranslateRequest):
 
     try:
         client = genai.Client(api_key=gemini_key)
+        config_kwargs = {
+            "system_instruction": system_prompt,
+            "response_mime_type": "application/json",
+            "response_schema": GeminiBatchSchema,
+            "max_output_tokens": GEMINI_MAX_OUTPUT_TOKENS,
+        }
+        if hasattr(types, "ThinkingConfig"):
+            config_kwargs["thinking_config"] = types.ThinkingConfig(
+                thinking_level="minimal",
+                include_thoughts=False,
+            )
         response = client.models.generate_content(
             model=gemini_model,
             contents=user_prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=system_prompt,
-                response_mime_type="application/json",
-                response_schema=GeminiBatchSchema,
-                temperature=0.35,
-            ),
+            config=types.GenerateContentConfig(**config_kwargs),
         )
 
         raw_text = response.text or "{}"

@@ -6,8 +6,11 @@ import {
 } from '../core/types/project-profile';
 
 const GEMINI_API_KEY_STORAGE = 'manga-typer.gemini-api-key.v1';
-const GEMINI_ENDPOINT =
-  'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
+export const GEMINI_MODEL = 'gemini-3.5-flash-lite';
+export const GEMINI_ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
+export const GEMINI_MAX_OUTPUT_TOKENS = 8192;
+export const GEMINI_TEXT_TIMEOUT_MS = 25_000;
+export const GEMINI_VISION_TIMEOUT_MS = 45_000;
 export const CLOUD_API_TIMEOUT_MS = 18_000;
 
 export async function fetchWithTimeout(
@@ -73,14 +76,60 @@ export function isFailoverStatusError(err: unknown): boolean {
 async function fetchGeminiWith503Retry(
   url: string,
   init: RequestInit,
+  timeoutMs = GEMINI_TEXT_TIMEOUT_MS,
   retryDelayMs = 1200,
 ): Promise<Response> {
-  const first = await fetchWithTimeout(url, init, CLOUD_API_TIMEOUT_MS, 'Gemini');
+  const first = await fetchWithTimeout(url, init, timeoutMs, 'Gemini');
   if (first.status !== 503) {
     return first;
   }
   await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
-  return fetchWithTimeout(url, init, CLOUD_API_TIMEOUT_MS, 'Gemini');
+  return fetchWithTimeout(url, init, timeoutMs, 'Gemini');
+}
+
+export interface GeminiGenerateContentResponse {
+  candidates?: Array<{
+    finishReason?: string;
+    content?: {
+      parts?: Array<{
+        text?: string;
+        thought?: boolean;
+      }>;
+    };
+  }>;
+}
+
+/**
+ * Extracts final non-thought text from a Gemini `generateContent` response and
+ * fails fast with a clear message if output was truncated by `MAX_TOKENS`.
+ */
+export function extractGeminiResponseText(
+  payload: GeminiGenerateContentResponse,
+  contextLabel = GEMINI_MODEL,
+): string {
+  const candidate = payload.candidates?.[0];
+  if (!candidate) {
+    throw new Error(`${contextLabel} devolvió una respuesta vacía.`);
+  }
+
+  if (candidate.finishReason === 'MAX_TOKENS') {
+    throw new Error(
+      `${contextLabel} alcanzó el límite de salida (MAX_TOKENS) y la respuesta JSON quedó incompleta. Reduce la cantidad de globos por lote o intenta de nuevo.`,
+    );
+  }
+
+  const parts = candidate.content?.parts ?? [];
+  const visibleText = parts
+    .filter((p) => !p.thought && typeof p.text === 'string')
+    .map((p) => p.text as string)
+    .join('')
+    .trim();
+
+  if (!visibleText) {
+    throw new Error(`${contextLabel} devolvió una respuesta vacía.`);
+  }
+
+  return visibleText;
 }
 
 export interface GeminiTextInputItem {
@@ -203,22 +252,11 @@ export function cropBubbleToCompactJpegBase64(
 }
 
 /**
- * Lightweight text-only Gemini 2.5 Flash translator (never uploads images).
+ * Builds the `generateContent` request body for Gemini 3.5 Flash-Lite text translation.
+ * Note: Gemini 3.5 Flash-Lite does not support custom `temperature`/`topP`/`topK` or
+ * penalty parameters, and uses `thinkingConfig.thinkingLevel` instead.
  */
-export async function translateWithGeminiTextApi(
-  options: GeminiTranslateOptions,
-): Promise<GeminiTranslatedItem[]> {
-  const apiKey = options.apiKey.trim();
-  if (!apiKey) {
-    throw new Error(
-      'Introduce tu Gemini API Key en la configuración del Pipeline IA para usar Google Gemini.',
-    );
-  }
-
-  if (options.items.length === 0) {
-    return [];
-  }
-
+export function buildGeminiTextRequestBody(options: Omit<GeminiTranslateOptions, 'apiKey'>) {
   const sourceLang = options.sourceLang ?? 'auto';
   const targetLang = options.targetLang ?? 'es-neutral';
 
@@ -235,7 +273,7 @@ export async function translateWithGeminiTextApi(
     '5. Conserva exactamente el mismo `id` recibido en cada objeto.' +
     buildGlossaryInstruction(options.glossary);
 
-  const requestBody = {
+  return {
     system_instruction: {
       parts: [{ text: systemInstruction }],
     },
@@ -254,7 +292,11 @@ export async function translateWithGeminiTextApi(
       },
     ],
     generationConfig: {
-      temperature: 0.35,
+      maxOutputTokens: GEMINI_MAX_OUTPUT_TOKENS,
+      thinkingConfig: {
+        thinkingLevel: 'MINIMAL',
+        includeThoughts: false,
+      },
       responseMimeType: 'application/json',
       responseSchema: {
         type: 'ARRAY',
@@ -273,6 +315,26 @@ export async function translateWithGeminiTextApi(
       },
     },
   };
+}
+
+/**
+ * Lightweight text-only Gemini translator (never uploads images).
+ */
+export async function translateWithGeminiTextApi(
+  options: GeminiTranslateOptions,
+): Promise<GeminiTranslatedItem[]> {
+  const apiKey = options.apiKey.trim();
+  if (!apiKey) {
+    throw new Error(
+      'Introduce tu Gemini API Key en la configuración del Pipeline IA para usar Google Gemini.',
+    );
+  }
+
+  if (options.items.length === 0) {
+    return [];
+  }
+
+  const requestBody = buildGeminiTextRequestBody(options);
 
   const response = await fetchGeminiWith503Retry(
     `${GEMINI_ENDPOINT}?key=${encodeURIComponent(apiKey)}`,
@@ -281,6 +343,7 @@ export async function translateWithGeminiTextApi(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(requestBody),
     },
+    GEMINI_TEXT_TIMEOUT_MS,
   );
 
   if (!response.ok) {
@@ -296,18 +359,15 @@ export async function translateWithGeminiTextApi(
     throw new CloudApiHttpError('gemini', response.status, `Gemini API (${response.status}): ${detail}`);
   }
 
-  const payload = (await response.json()) as {
-    candidates?: Array<{
-      content?: { parts?: Array<{ text?: string }> };
-    }>;
-  };
+  const payload = (await response.json()) as GeminiGenerateContentResponse;
+  const rawJsonText = extractGeminiResponseText(payload, GEMINI_MODEL);
 
-  const rawJsonText = payload.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!rawJsonText) {
-    throw new Error('Gemini 2.5 Flash devolvió una respuesta vacía.');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJsonText);
+  } catch {
+    throw new Error(`${GEMINI_MODEL} devolvió un JSON inválido o truncado al traducir.`);
   }
-
-  const parsed: unknown = JSON.parse(rawJsonText);
   const rawList = Array.isArray(parsed)
     ? parsed
     : typeof parsed === 'object' &&
@@ -335,26 +395,24 @@ export async function translateWithGeminiTextApi(
   return results;
 }
 
+export interface GeminiVisionCropInput {
+  id: string;
+  shape: BubbleShape;
+  jpegBase64: string;
+}
+
 /**
- * High-accuracy single-call OCR + translation + role detection using Gemini 2.5 Flash.
+ * Builds the `generateContent` multimodal request body for Gemini 3.5 Flash-Lite Vision crops.
  */
-export async function extractAndTranslateCropsWithGeminiVision(
-  options: GeminiVisionCropsOptions,
-): Promise<GeminiVisionCropItem[]> {
-  const apiKey = options.apiKey.trim();
-  if (!apiKey) {
-    throw new Error(
-      'Introduce tu Gemini API Key en la configuración del Pipeline IA para usar Gemini Vision Recortes.',
-    );
-  }
-
-  if (options.bubbles.length === 0) {
-    return [];
-  }
-
+export function buildGeminiVisionRequestBody(options: {
+  seriesTitle: string;
+  glossary: Record<string, string>;
+  sourceLang?: SourceLanguageOption;
+  targetLang?: TargetLanguageOption;
+  crops: GeminiVisionCropInput[];
+}) {
   const sourceLang = options.sourceLang ?? 'auto';
   const targetLang = options.targetLang ?? 'es-neutral';
-  const maxCropWidth = options.maxCropWidth ?? 384;
 
   const sourceHint =
     sourceLang === 'auto'
@@ -366,32 +424,24 @@ export async function extractAndTranslateCropsWithGeminiVision(
   > = [
     {
       text:
-        `Analiza estos ${options.bubbles.length} recortes individuales de globos/SFX de la obra "${options.seriesTitle}". ` +
+        `Analiza estos ${options.crops.length} recortes individuales de globos/SFX de la obra "${options.seriesTitle}". ` +
         `${sourceHint} ` +
         `Para cada recorte identificado por su \`id\`, transcribe con exactitud el texto original (\`rawText\`), ` +
         `tradúcelo a ${describeTargetLanguage(targetLang)} (\`translatedText\`), y clasifica su rol (\`role\`).`,
     },
   ];
 
-  let attachedCount = 0;
-  for (const bubble of options.bubbles) {
-    const base64 = cropBubbleToCompactJpegBase64(options.image, bubble, maxCropWidth, 0.82);
-    if (!base64) continue;
-    attachedCount += 1;
+  options.crops.forEach((crop, idx) => {
     parts.push({
-      text: `Globo #${attachedCount} — id: "${bubble.id}", shape: "${bubble.shape}"`,
+      text: `Globo #${idx + 1} — id: "${crop.id}", shape: "${crop.shape}"`,
     });
     parts.push({
       inline_data: {
         mime_type: 'image/jpeg',
-        data: base64,
+        data: crop.jpegBase64,
       },
     });
-  }
-
-  if (attachedCount === 0) {
-    return [];
-  }
+  });
 
   const systemInstruction =
     `Eres un especialista en OCR y traducción editorial de manga/manhwa/webtoon para la serie "${options.seriesTitle}".\n` +
@@ -405,7 +455,7 @@ export async function extractAndTranslateCropsWithGeminiVision(
     '5. Devuelve exactamente un objeto JSON por cada `id` enviado.' +
     buildGlossaryInstruction(options.glossary);
 
-  const requestBody = {
+  return {
     system_instruction: {
       parts: [{ text: systemInstruction }],
     },
@@ -416,7 +466,11 @@ export async function extractAndTranslateCropsWithGeminiVision(
       },
     ],
     generationConfig: {
-      temperature: 0.25,
+      maxOutputTokens: GEMINI_MAX_OUTPUT_TOKENS,
+      thinkingConfig: {
+        thinkingLevel: 'MINIMAL',
+        includeThoughts: false,
+      },
       responseMimeType: 'application/json',
       responseSchema: {
         type: 'ARRAY',
@@ -436,6 +490,44 @@ export async function extractAndTranslateCropsWithGeminiVision(
       },
     },
   };
+}
+
+/**
+ * High-accuracy single-call OCR + translation + role detection using Gemini Vision.
+ */
+export async function extractAndTranslateCropsWithGeminiVision(
+  options: GeminiVisionCropsOptions,
+): Promise<GeminiVisionCropItem[]> {
+  const apiKey = options.apiKey.trim();
+  if (!apiKey) {
+    throw new Error(
+      'Introduce tu Gemini API Key en la configuración del Pipeline IA para usar Gemini Vision Recortes.',
+    );
+  }
+
+  if (options.bubbles.length === 0) {
+    return [];
+  }
+
+  const maxCropWidth = options.maxCropWidth ?? 384;
+  const crops: GeminiVisionCropInput[] = [];
+  for (const bubble of options.bubbles) {
+    const jpegBase64 = cropBubbleToCompactJpegBase64(options.image, bubble, maxCropWidth, 0.82);
+    if (!jpegBase64) continue;
+    crops.push({ id: bubble.id, shape: bubble.shape, jpegBase64 });
+  }
+
+  if (crops.length === 0) {
+    return [];
+  }
+
+  const requestBody = buildGeminiVisionRequestBody({
+    seriesTitle: options.seriesTitle,
+    glossary: options.glossary,
+    sourceLang: options.sourceLang,
+    targetLang: options.targetLang,
+    crops,
+  });
 
   const response = await fetchGeminiWith503Retry(
     `${GEMINI_ENDPOINT}?key=${encodeURIComponent(apiKey)}`,
@@ -444,6 +536,7 @@ export async function extractAndTranslateCropsWithGeminiVision(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(requestBody),
     },
+    GEMINI_VISION_TIMEOUT_MS,
   );
 
   if (!response.ok) {
@@ -463,18 +556,15 @@ export async function extractAndTranslateCropsWithGeminiVision(
     );
   }
 
-  const payload = (await response.json()) as {
-    candidates?: Array<{
-      content?: { parts?: Array<{ text?: string }> };
-    }>;
-  };
+  const payload = (await response.json()) as GeminiGenerateContentResponse;
+  const rawJsonText = extractGeminiResponseText(payload, `${GEMINI_MODEL} Vision`);
 
-  const rawJsonText = payload.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!rawJsonText) {
-    throw new Error('Gemini 2.5 Flash Vision devolvió una respuesta vacía.');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJsonText);
+  } catch {
+    throw new Error(`${GEMINI_MODEL} Vision devolvió un JSON inválido o truncado.`);
   }
-
-  const parsed: unknown = JSON.parse(rawJsonText);
   const rawList = Array.isArray(parsed)
     ? parsed
     : typeof parsed === 'object' &&

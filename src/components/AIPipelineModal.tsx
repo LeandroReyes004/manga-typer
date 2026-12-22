@@ -36,6 +36,7 @@ import {
   type TargetLanguageOption,
 } from '../services/ai-pipeline';
 import {
+  GEMINI_MODEL,
   SOURCE_LANGUAGE_LABELS,
   TARGET_LANGUAGE_LABELS,
 } from '../services/gemini-text-translator';
@@ -306,7 +307,7 @@ export function AIPipelineModal({
                       {
                         id: 'gemini',
                         label: 'Google Gemini',
-                        sub: 'gemini-2.5-flash',
+                        sub: GEMINI_MODEL,
                         icon: <Sparkles className="h-3.5 w-3.5 text-indigo-400" />,
                         activeCls: 'border-indigo-500 bg-indigo-950/60 text-zinc-100',
                       },
@@ -665,7 +666,7 @@ export function AIPipelineModal({
                   ) : (
                     <>
                       Envía <strong className="text-zinc-200">{SOURCE_LANGUAGE_LABELS[config.sourceLang]}</strong> directo a{' '}
-                      <code className="text-indigo-300">gemini-2.5-flash</code>.
+                      <code className="text-indigo-300">{GEMINI_MODEL}</code>.
                     </>
                   )}
                 </span>
