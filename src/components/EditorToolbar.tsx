@@ -14,6 +14,7 @@ import {
   Paintbrush,
   Plus,
   Save,
+  ScanEye,
   ScanText,
   Settings2,
   Share2,
@@ -40,7 +41,7 @@ import type {
   TargetLanguageOption,
 } from '../services/ai-pipeline';
 
-export type ScriptExportFormat = 'txt' | 'md' | 'csv';
+export type ScriptExportFormat = 'layout-json' | 'txt' | 'md' | 'csv';
 export type ScriptExportScope = 'chapter' | 'page';
 
 interface EditorToolbarProps {
@@ -70,10 +71,12 @@ interface EditorToolbarProps {
   pipelineProgress: PipelineProgressEvent | null;
   isExportingZip: boolean;
   pageCount: number;
+  onRunAutoDetect?: () => void;
   onRunFullPipeline: () => void;
   onOpenAIConfig: () => void;
   onOpenShareTester: () => void;
   onUploadImages: (files: File[]) => void;
+  onOpenDesktopPicker?: () => void;
   onLoadSamplePage: () => void;
   onExportPng: () => void;
   onExportChapterZip: () => void;
@@ -129,10 +132,12 @@ export function EditorToolbar({
   pipelineProgress,
   isExportingZip,
   pageCount,
+  onRunAutoDetect,
   onRunFullPipeline,
   onOpenAIConfig,
   onOpenShareTester,
   onUploadImages,
+  onOpenDesktopPicker,
   onLoadSamplePage,
   onExportPng,
   onExportChapterZip,
@@ -160,13 +165,15 @@ export function EditorToolbar({
   const activeOcrLabel =
     aiMode === 'backend-server'
       ? 'FastAPI OCR'
-      : hybridOcrEngine === 'gemini-vision-crops'
-        ? cloudProvider === 'nvidia'
-          ? 'NVIDIA Nemotron VL'
-          : cloudProvider === 'gemini'
-            ? 'Gemini Vision'
-            : 'Vision (Auto)'
-        : 'Tesseract Local';
+      : hybridOcrEngine === 'rapidocr-native'
+        ? 'RapidOCR Nativo'
+        : hybridOcrEngine === 'gemini-vision-crops'
+          ? cloudProvider === 'nvidia'
+            ? 'NVIDIA Nemotron VL'
+            : cloudProvider === 'gemini'
+              ? 'Gemini Vision'
+              : 'Vision (Auto)'
+          : 'Tesseract Local';
 
   return (
     <div className="relative z-30 shrink-0 overflow-visible border-b border-zinc-800 bg-zinc-950/95">
@@ -316,6 +323,19 @@ export function EditorToolbar({
 
         {/* Right actions */}
         <div className="flex flex-wrap items-center gap-1.5">
+          {onRunAutoDetect && (
+            <button
+              type="button"
+              disabled={isRunning}
+              onClick={onRunAutoDetect}
+              title="Auto-detectar todos los globos, texto flotante y SFX + leer con RapidOCR local"
+              className="flex items-center gap-1.5 rounded-md border border-sky-500/45 bg-sky-500/15 px-2.5 py-1.5 text-xs font-semibold text-sky-200 transition hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-55"
+            >
+              <ScanEye className="h-3.5 w-3.5 text-sky-400" />
+              <span className="hidden lg:inline">Auto-Detectar</span>
+            </button>
+          )}
+
           <button
             type="button"
             disabled={isRunning}
@@ -347,25 +367,37 @@ export function EditorToolbar({
 
           <div className="mx-0.5 h-5 w-px bg-zinc-800" />
 
-          {/* Multi-file batch upload */}
-          <label
-            title="Subir una o múltiples páginas del capítulo (PNG, JPG, WebP)"
-            className="flex cursor-pointer items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-200 transition hover:border-zinc-700 hover:bg-zinc-800"
-          >
-            <ImagePlus className="h-3.5 w-3.5 text-zinc-400" />
-            <span className="hidden xl:inline">Subir</span>
-            <input
-              type="file"
-              multiple
-              accept="image/*"
-              className="hidden"
-              onChange={(e) => {
-                const files = Array.from(e.target.files ?? []);
-                if (files.length > 0) onUploadImages(files);
-                e.target.value = '';
-              }}
-            />
-          </label>
+          {/* Multi-file batch upload (uses instant Node-backed picker on Desktop to avoid Windows freeze) */}
+          {onOpenDesktopPicker ? (
+            <button
+              type="button"
+              onClick={onOpenDesktopPicker}
+              title="Subir una o múltiples páginas del capítulo (PNG, JPG, WebP)"
+              className="flex cursor-pointer items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-200 transition hover:border-zinc-700 hover:bg-zinc-800"
+            >
+              <ImagePlus className="h-3.5 w-3.5 text-zinc-400" />
+              <span className="hidden xl:inline">Subir</span>
+            </button>
+          ) : (
+            <label
+              title="Subir una o múltiples páginas del capítulo (PNG, JPG, WebP)"
+              className="flex cursor-pointer items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-200 transition hover:border-zinc-700 hover:bg-zinc-800"
+            >
+              <ImagePlus className="h-3.5 w-3.5 text-zinc-400" />
+              <span className="hidden xl:inline">Subir</span>
+              <input
+                type="file"
+                multiple
+                accept=".png,.jpg,.jpeg,.webp,.bmp"
+                className="hidden"
+                onChange={(e) => {
+                  const files = Array.from(e.target.files ?? []);
+                  if (files.length > 0) onUploadImages(files);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+          )}
 
           <button
             type="button"
@@ -390,10 +422,32 @@ export function EditorToolbar({
             </button>
 
             {scriptMenuOpen && (
-              <div className="absolute right-0 z-50 mt-1.5 w-64 rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 shadow-2xl">
+              <div className="absolute right-0 z-50 mt-1.5 w-72 rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 shadow-2xl">
                 <div className="px-2 py-1 text-[10px] font-semibold tracking-wider text-zinc-500 uppercase">
                   Exportar Capítulo ({pageCount} {pageCount === 1 ? 'pág.' : 'págs.'})
                 </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExportScript('layout-json', 'chapter');
+                    setScriptMenuOpen(false);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md border border-amber-500/30 bg-amber-950/20 px-2 py-1.5 text-left text-xs font-medium text-amber-200 hover:bg-amber-950/40"
+                >
+                  <Save className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                  <span>Guion + Coordenadas Typer (.mtyper-layout.json)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExportScript('csv', 'chapter');
+                    setScriptMenuOpen(false);
+                  }}
+                  className="mt-0.5 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-zinc-200 hover:bg-zinc-900"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-400" />
+                  <span>Tabla Excel + Coordenadas (.csv UTF-8)</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -403,7 +457,7 @@ export function EditorToolbar({
                   className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-zinc-200 hover:bg-zinc-900"
                 >
                   <FileText className="h-3.5 w-3.5 text-sky-400" />
-                  <span>Guion TXT (.txt) — Capítulo</span>
+                  <span>Guion TXT + Coords (.txt) — Capítulo</span>
                 </button>
                 <button
                   type="button"
@@ -416,32 +470,31 @@ export function EditorToolbar({
                   <FileText className="h-3.5 w-3.5 text-indigo-400" />
                   <span>Guion Markdown (.md) — Capítulo</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onExportScript('csv', 'chapter');
-                    setScriptMenuOpen(false);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-zinc-200 hover:bg-zinc-900"
-                >
-                  <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-400" />
-                  <span>Tabla Excel (.csv UTF-8) — Capítulo</span>
-                </button>
 
                 <div className="my-1 border-t border-zinc-800" />
                 <div className="px-2 py-1 text-[10px] font-semibold tracking-wider text-zinc-500 uppercase">
                   Exportar Solo Página Actual
                 </div>
-                <div className="grid grid-cols-2 gap-1 px-1 pb-1">
+                <div className="grid grid-cols-3 gap-1 px-1 pb-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onExportScript('layout-json', 'page');
+                      setScriptMenuOpen(false);
+                    }}
+                    className="rounded border border-amber-500/30 bg-amber-950/20 py-1 text-[10px] font-medium text-amber-200 hover:bg-amber-950/40"
+                  >
+                    Coords JSON
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
                       onExportScript('txt', 'page');
                       setScriptMenuOpen(false);
                     }}
-                    className="rounded border border-zinc-800 bg-zinc-900/70 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800"
+                    className="rounded border border-zinc-800 bg-zinc-900/70 py-1 text-[10px] text-zinc-300 hover:bg-zinc-800"
                   >
-                    TXT Página
+                    TXT Pág.
                   </button>
                   <button
                     type="button"
@@ -449,19 +502,19 @@ export function EditorToolbar({
                       onExportScript('csv', 'page');
                       setScriptMenuOpen(false);
                     }}
-                    className="rounded border border-zinc-800 bg-zinc-900/70 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800"
+                    className="rounded border border-zinc-800 bg-zinc-900/70 py-1 text-[10px] text-zinc-300 hover:bg-zinc-800"
                   >
-                    CSV Página
+                    CSV Pág.
                   </button>
                 </div>
 
                 <div className="my-1 border-t border-zinc-800" />
                 <label className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs font-medium text-amber-300 hover:bg-zinc-900">
-                  <Upload className="h-3.5 w-3.5" />
-                  <span>Importar Guion (.txt / .md / .csv)</span>
+                  <Upload className="h-3.5 w-3.5 shrink-0" />
+                  <span>Importar Guion / Coordenadas (.json / .csv / .txt)</span>
                   <input
                     type="file"
-                    accept=".txt,.md,.csv,text/plain,text/csv"
+                    accept=".mtyper-layout.json,.json,.txt,.md,.csv,application/json,text/plain,text/csv"
                     className="hidden"
                     onChange={(e) => {
                       const file = e.target.files?.[0];

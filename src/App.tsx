@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AIPipelineModal } from './components/AIPipelineModal';
+import { DesktopFilePickerModal } from './components/DesktopFilePickerModal';
 import {
   EditorToolbar,
   type ScriptExportFormat,
@@ -53,6 +54,7 @@ import {
   type LocalFontScanResult,
   type ResolvedFontInfo,
 } from './services/font-resolver';
+import { isNativeDetectorOcrAvailable } from './services/native-detector-ocr-service';
 import {
   createDuplicatedProfile,
   downloadProfileAsJson,
@@ -76,6 +78,7 @@ import {
 import { generateSampleMangaPage } from './services/sample-manga-page';
 import {
   applyImportedScriptToPages,
+  buildScriptWithCoordinatesJson,
   buildTranslationScriptCsv,
   buildTranslationScriptText,
   downloadTextArtifact,
@@ -153,6 +156,10 @@ export function App() {
     mode: 'create' | 'edit';
   }>({ open: false, mode: 'edit' });
   const [pipelineProgress, setPipelineProgress] = useState<PipelineProgressEvent | null>(null);
+  const [desktopPickerState, setDesktopPickerState] = useState<{
+    open: boolean;
+    mode: 'replace' | 'append';
+  }>({ open: false, mode: 'replace' });
   const [isExportingZip, setIsExportingZip] = useState(false);
   const [toast, setToast] = useState<{ type: 'info' | 'error'; text: string } | null>(null);
 
@@ -227,6 +234,8 @@ export function App() {
   const handleLoadSamplePage = useCallback(async () => {
     const sample = generateSampleMangaPage(960, 1360);
     const demoPage = createChapterPage('demo-manga-01.png', sample.dataUrl, {
+      width: 960,
+      height: 1360,
       isSamplePage: true,
     });
     setPages([demoPage]);
@@ -342,11 +351,24 @@ export function App() {
         .toLowerCase()
         .replace(/[^a-z0-9-_]+/g, '-');
 
+      if (format === 'layout-json') {
+        const json = buildScriptWithCoordinatesJson(targetPages, activeProfile, pageOffset);
+        downloadTextArtifact(
+          json,
+          `${stem}.mtyper-layout.json`,
+          'application/json;charset=utf-8',
+        );
+        showToast(
+          `Guion + Coordenadas (.mtyper-layout.json) exportado (${scope === 'page' ? 'página actual' : `${pages.length} págs.`}).`,
+        );
+        return;
+      }
+
       if (format === 'csv') {
         const csv = buildTranslationScriptCsv(targetPages, activeProfile, pageOffset);
         downloadTextArtifact(csv, `${stem}-traduccion.csv`, 'text/csv;charset=utf-8');
         showToast(
-          `Tabla CSV (UTF-8 Excel) exportada (${scope === 'page' ? 'página actual' : `${pages.length} págs.`}).`,
+          `Tabla CSV + Coordenadas (UTF-8 Excel) exportada (${scope === 'page' ? 'página actual' : `${pages.length} págs.`}).`,
         );
         return;
       }
@@ -379,11 +401,17 @@ export function App() {
         }
         const applied = applyImportedScriptToPages(pages, entries);
         setPages(applied.pages);
-        showToast(
-          `Guion importado: ${applied.updatedCount} globos actualizados${
-            applied.skippedCount > 0 ? ` (${applied.skippedCount} omitidos)` : ''
-          }.`,
-        );
+        const parts: string[] = [];
+        if (applied.createdCount > 0) {
+          parts.push(`${applied.createdCount} globos colocados por coordenadas`);
+        }
+        if (applied.updatedCount > 0) {
+          parts.push(`${applied.updatedCount} actualizados`);
+        }
+        if (applied.skippedCount > 0) {
+          parts.push(`${applied.skippedCount} omitidos`);
+        }
+        showToast(`Guion importado: ${parts.join(' · ') || 'sin cambios'}.`);
       } catch {
         showToast('Error al leer el archivo de guion.', 'error');
       }
@@ -423,6 +451,8 @@ export function App() {
   // Load HTMLImageElement whenever the active page's rawImage changes
   useEffect(() => {
     const rawSrc = activePage?.rawImage;
+    const pageId = activePage?.id;
+    const missingDims = !activePage?.width || !activePage?.height;
     if (!rawSrc) {
       setBaseImage(null);
       return;
@@ -430,7 +460,15 @@ export function App() {
     let cancelled = false;
     void loadImageElement(rawSrc)
       .then((img) => {
-        if (!cancelled) setBaseImage(img);
+        if (cancelled) return;
+        setBaseImage(img);
+        if (pageId && missingDims && img.naturalWidth > 0 && img.naturalHeight > 0) {
+          updatePageById(pageId, (p) =>
+            p.width && p.height
+              ? p
+              : { ...p, width: img.naturalWidth, height: img.naturalHeight },
+          );
+        }
       })
       .catch(() => {
         if (!cancelled) setBaseImage(null);
@@ -438,7 +476,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [activePage?.id, activePage?.rawImage]);
+  }, [activePage?.id, activePage?.rawImage, activePage?.width, activePage?.height, updatePageById]);
 
   // Load HTMLImageElement whenever the active page's inpaintedImage changes
   useEffect(() => {
@@ -659,7 +697,24 @@ export function App() {
         const newPages: ChapterPage[] = [];
         for (const file of imageFiles) {
           const dataUrl = await readFileAsDataUrl(file);
-          newPages.push(createChapterPage(file.name, dataUrl, { isSamplePage: false }));
+          let width: number | undefined;
+          let height: number | undefined;
+          try {
+            const img = await loadImageElement(dataUrl);
+            if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+              width = img.naturalWidth;
+              height = img.naturalHeight;
+            }
+          } catch {
+            // Dimensions will be backfilled when activePage loads
+          }
+          newPages.push(
+            createChapterPage(file.name, dataUrl, {
+              width,
+              height,
+              isSamplePage: false,
+            }),
+          );
         }
 
         if (mode === 'replace') {
@@ -1123,6 +1178,68 @@ export function App() {
     }
   }, [activePage, baseImage, baseImageDataUrl, activeProfile, bubbles, isSamplePage, showToast, updatePageById]);
 
+  const handleAutoDetectPage = useCallback(async () => {
+    if (!activePage || !baseImage) return;
+    const pageId = activePage.id;
+    try {
+      setPipelineProgress({
+        stage: 'ocr',
+        message: 'Auto-detectando globos, texto flotante y SFX...',
+        percent: 10,
+      });
+      const { bubbles: detected, skippedWatermarks } =
+        await orchestratorRef.current.runAutoDetectPage(baseImage, (ev) =>
+          setPipelineProgress(ev),
+        );
+      if (detected.length === 0) {
+        showToast('No se detectaron regiones de texto con los filtros actuales.', 'error');
+        return;
+      }
+      updatePageById(pageId, (page) => ({
+        ...page,
+        balloons: detected,
+        isSamplePage: false,
+      }));
+      setSelectedBubbleId(detected[0]?.id ?? null);
+      const wmNote =
+        skippedWatermarks > 0 ? ` (${skippedWatermarks} marca(s) de agua ignoradas)` : '';
+      showToast(`Auto-Detector encontró y leyó ${detected.length} regiones${wmNote}.`);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Error en Auto-Detector local.';
+      showToast(message, 'error');
+    } finally {
+      setPipelineProgress(null);
+    }
+  }, [activePage, baseImage, showToast, updatePageById]);
+
+  const handleCleanSingleBubble = useCallback(
+    async (bubble: MangaBubble) => {
+      if (!activePage || !baseImage) return;
+      const pageId = activePage.id;
+      try {
+        setPipelineProgress({
+          stage: 'inpaint',
+          message: 'Limpiando globo seleccionado...',
+          percent: 25,
+        });
+        const cleanedUrl = await orchestratorRef.current.runSingleBubbleInpaint(
+          baseImage,
+          inpaintedImage,
+          bubble,
+          (ev) => setPipelineProgress(ev),
+        );
+        updatePageById(pageId, (page) => ({ ...page, inpaintedImage: cleanedUrl }));
+        showToast('Globo limpiado correctamente.');
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Error al limpiar el globo.';
+        showToast(message, 'error');
+      } finally {
+        setPipelineProgress(null);
+      }
+    },
+    [activePage, baseImage, inpaintedImage, showToast, updatePageById],
+  );
+
   const handleRunSingleStage = useCallback(
     async (stage: 'ocr' | 'inpaint' | 'translate') => {
       if (!activePage || !baseImage || !baseImageDataUrl) return;
@@ -1148,8 +1265,12 @@ export function App() {
             showToast('Crea o detecta globos antes de ejecutar Inpainting.', 'error');
             return;
           }
-          setPipelineProgress({ stage: 'inpaint', message: 'Limpiando globos...', percent: 60 });
-          const cleanedUrl = await orchestratorRef.current.runInpaint(baseImage, bubbles);
+          setPipelineProgress({ stage: 'inpaint', message: 'Iniciando limpieza de globos...', percent: 15 });
+          const cleanedUrl = await orchestratorRef.current.runInpaint(
+            baseImage,
+            bubbles,
+            (ev) => setPipelineProgress(ev),
+          );
           updatePageById(pageId, (page) => ({ ...page, inpaintedImage: cleanedUrl }));
           showToast('Capa de inpainting actualizada.');
         } else {
@@ -1288,10 +1409,18 @@ export function App() {
         pipelineProgress={pipelineProgress}
         isExportingZip={isExportingZip}
         pageCount={pages.length}
+        onRunAutoDetect={
+          isNativeDetectorOcrAvailable() ? () => void handleAutoDetectPage() : undefined
+        }
         onRunFullPipeline={() => void handleRunFullPipeline()}
         onOpenAIConfig={() => setAiModalOpen(true)}
         onOpenShareTester={() => setShareTesterOpen(true)}
         onUploadImages={(files) => void handleUploadBatchImages(files, 'replace')}
+        onOpenDesktopPicker={
+          typeof window !== 'undefined' && window.mangaTyperDesktop?.listDir
+            ? () => setDesktopPickerState({ open: true, mode: 'replace' })
+            : undefined
+        }
         onLoadSamplePage={() => void handleLoadSamplePage()}
         onExportPng={() => void handleExportPng()}
         onExportChapterZip={() => void handleExportChapterZip()}
@@ -1309,6 +1438,11 @@ export function App() {
           activePageIndex={activePageIndex}
           onSelectPage={handleSelectPage}
           onAddPages={(files) => void handleUploadBatchImages(files, 'append')}
+          onOpenDesktopPicker={
+            typeof window !== 'undefined' && window.mangaTyperDesktop?.listDir
+              ? () => setDesktopPickerState({ open: true, mode: 'append' })
+              : undefined
+          }
           onRemovePage={handleRemovePage}
         />
       )}
@@ -1378,6 +1512,8 @@ export function App() {
           localFontsSupported={fontResolver.isLocalFontAccessSupported()}
           onScanLocalFonts={() => void handleScanLocalFonts()}
           onUpdateBubble={handleUpdateBubble}
+          onCleanSingleBubble={(bubble) => void handleCleanSingleBubble(bubble)}
+          isCleaningSingleBubble={pipelineProgress?.stage === 'inpaint'}
           onUpdateProfileStyle={handleUpdateProfileStyle}
           onUpdateProfileFont={handleUpdateProfileFont}
           onDuplicateProfile={handleDuplicateProfile}
@@ -1400,6 +1536,14 @@ export function App() {
           setAiModalOpen(false);
           void handleRunSingleStage(stage);
         }}
+        onRunAutoDetect={
+          isNativeDetectorOcrAvailable()
+            ? async () => {
+                setAiModalOpen(false);
+                await handleAutoDetectPage();
+              }
+            : undefined
+        }
         onRunFullPipeline={async () => {
           await handleRunFullPipeline();
           setAiModalOpen(false);
@@ -1426,6 +1570,13 @@ export function App() {
         onClose={() => setShareTesterOpen(false)}
         onChangeConfig={handleChangeAIConfig}
         onImportTesterFile={(file) => void handleImportTesterFile(file)}
+      />
+
+      <DesktopFilePickerModal
+        open={desktopPickerState.open}
+        mode={desktopPickerState.mode}
+        onClose={() => setDesktopPickerState((s) => ({ ...s, open: false }))}
+        onSelectFiles={(files) => void handleUploadBatchImages(files, desktopPickerState.mode)}
       />
 
       {/* Toast Notification */}

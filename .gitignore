@@ -6,6 +6,7 @@ node_modules/
 # Build outputs
 dist/
 dist-ssr/
+release/
 coverage/
 *.local
 
@@ -27,8 +28,13 @@ __pycache__/
 !.env.example
 !backend/.env.example
 
-# Tester credential bundles (never commit API keys)
+# Tester credential bundles & local audits (never commit API keys or internal audits)
 *.mtyper-key.json
+AUDITORIA_TECNICA_COMPLETA.md
+
+# Local AI model weights & packaged executables
+*.onnx
+*.exe
 
 # Logs & temporary files
 logs/

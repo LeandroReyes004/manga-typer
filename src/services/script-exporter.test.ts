@@ -4,6 +4,7 @@ import type { ProjectProfile } from '../core/types/project-profile';
 import { createChapterPage } from './project-session-storage';
 import {
   applyImportedScriptToPages,
+  buildScriptWithCoordinatesJson,
   buildTranslationScriptCsv,
   buildTranslationScriptText,
   parseImportedScript,
@@ -83,5 +84,52 @@ describe('script-exporter TXT/MD and CSV round-trip', () => {
     expect(applied.pages[0].balloons[0].translatedText).toBe(
       'Oye, niño, ¡qué sorpresa tan extraña!',
     );
+  });
+
+  it('exports .mtyper-layout.json with coordinates and recreates bubbles on freshly cleaned empty pages (scaling proportionally)', () => {
+    const sizedPages = [
+      createChapterPage('01.jpg', 'data:image/png;base64,AAA', {
+        width: 800,
+        height: 1200,
+        balloons: [
+          {
+            id: 'b1',
+            bbox: { x: 100, y: 200, width: 160, height: 80, rotation: 0 },
+            shape: 'ellipse',
+            role: 'dialogue',
+            sourceText: 'THE ONE I THREW AWAY',
+            translatedText: 'El que tiré en el almacén',
+          },
+        ],
+      }),
+    ];
+
+    const layoutJson = buildScriptWithCoordinatesJson(sizedPages, profile);
+    const entries = parseImportedScript(layoutJson, 'cap77.mtyper-layout.json', profile);
+    expect(entries).toHaveLength(1);
+    expect(entries[0].bbox).toEqual({ x: 100, y: 200, width: 160, height: 80, rotation: 0 });
+
+    // Typesetter opens a freshly cleaned page at 2x resolution (1600x2400) with 0 bubbles
+    const cleanEmptyPages = [
+      createChapterPage('01.jpg', 'data:image/png;base64,CLEAN', {
+        width: 1600,
+        height: 2400,
+        balloons: [],
+      }),
+    ];
+
+    const applied = applyImportedScriptToPages(cleanEmptyPages, entries);
+    expect(applied.createdCount).toBe(1);
+    expect(applied.updatedCount).toBe(0);
+    expect(applied.pages[0].balloons).toHaveLength(1);
+    expect(applied.pages[0].balloons[0].bbox).toEqual({
+      x: 200,
+      y: 400,
+      width: 320,
+      height: 160,
+      rotation: 0,
+    });
+    expect(applied.pages[0].balloons[0].sourceText).toBe('THE ONE I THREW AWAY');
+    expect(applied.pages[0].balloons[0].translatedText).toBe('El que tiré en el almacén');
   });
 });

@@ -14,9 +14,30 @@ import {
   type TargetLanguageOption,
 } from './gemini-text-translator';
 import {
+  loadCleanerMaskMode,
+  loadCleanerMaskPaddingPx,
+  loadCleanerSmartSkipWhite,
+  loadLocalCleanerEngine,
+  localInpaintService,
+  saveCleanerMaskMode,
+  saveCleanerMaskPaddingPx,
+  saveCleanerSmartSkipWhite,
+  saveLocalCleanerEngine,
+  type CleanerMaskMode,
+  type LocalCleanerEngine,
+} from './local-inpaint-service';
+import {
   localOcrService,
   type LocalOcrLanguage,
 } from './local-ocr-service';
+import {
+  autoDetectAndReadPageNative,
+  isNativeDetectorOcrAvailable,
+  loadAutoDetectFilters,
+  runNativeRapidOcrForBubbles,
+  saveAutoDetectFilters,
+  type AutoDetectFilterConfig,
+} from './native-detector-ocr-service';
 import {
   DEFAULT_NVIDIA_VISION_MODEL,
   extractAndTranslateCropsUnified,
@@ -54,19 +75,27 @@ function loadSavedTargetLang(): TargetLanguageOption {
 }
 
 export type {
+  AutoDetectFilterConfig,
+  CleanerMaskMode,
   CloudApiProvider,
+  LocalCleanerEngine,
   NvidiaModelId,
   SourceLanguageOption,
   TargetLanguageOption,
 };
 
 export type AIPipelineMode = 'browser-hybrid' | 'backend-server' | 'local-demo';
-export type HybridOcrEngine = 'tesseract-local' | 'gemini-vision-crops';
+export type HybridOcrEngine = 'rapidocr-native' | 'tesseract-local' | 'gemini-vision-crops';
 
 export interface AIPipelineConfig {
   mode: AIPipelineMode;
   serverUrl: string;
   hybridOcrEngine: HybridOcrEngine;
+  autoDetectFilters: AutoDetectFilterConfig;
+  localCleanerEngine: LocalCleanerEngine;
+  cleanerSmartSkipWhite: boolean;
+  cleanerMaskPaddingPx: number;
+  cleanerMaskMode: CleanerMaskMode;
   cloudProvider: CloudApiProvider;
   sourceLang: SourceLanguageOption;
   targetLang: TargetLanguageOption;
@@ -101,7 +130,12 @@ export function createDefaultAIConfig(): AIPipelineConfig {
   return {
     mode: hasAnyCloudKey ? 'browser-hybrid' : 'local-demo',
     serverUrl: 'http://localhost:8000',
-    hybridOcrEngine: 'tesseract-local',
+    hybridOcrEngine: isNativeDetectorOcrAvailable() ? 'rapidocr-native' : 'tesseract-local',
+    autoDetectFilters: loadAutoDetectFilters(),
+    localCleanerEngine: loadLocalCleanerEngine(),
+    cleanerSmartSkipWhite: loadCleanerSmartSkipWhite(),
+    cleanerMaskPaddingPx: loadCleanerMaskPaddingPx(),
+    cleanerMaskMode: loadCleanerMaskMode(),
     cloudProvider: savedProvider,
     sourceLang: loadSavedSourceLang(),
     targetLang: loadSavedTargetLang(),
@@ -117,6 +151,11 @@ export const DEFAULT_AI_PIPELINE_CONFIG: AIPipelineConfig = {
   mode: 'local-demo',
   serverUrl: 'http://localhost:8000',
   hybridOcrEngine: 'tesseract-local',
+  autoDetectFilters: loadAutoDetectFilters(),
+  localCleanerEngine: 'lama-manga-fp16',
+  cleanerSmartSkipWhite: true,
+  cleanerMaskPaddingPx: 10,
+  cleanerMaskMode: 'text-smart',
   cloudProvider: 'auto-fallback',
   sourceLang: 'ja',
   targetLang: 'es-neutral',
@@ -180,7 +219,11 @@ export interface IOcrProvider {
 
 export interface IInpaintProvider {
   readonly name: string;
-  inpaintRegions(imageElement: HTMLImageElement, bubbles: MangaBubble[]): Promise<string>;
+  inpaintRegions(
+    imageElement: HTMLImageElement,
+    bubbles: MangaBubble[],
+    onProgress?: (event: PipelineProgressEvent) => void,
+  ): Promise<string>;
 }
 
 export interface ITranslationProvider {
@@ -473,8 +516,65 @@ export class BackendOcrProvider implements IOcrProvider {
 export class SmartCanvasInpaintProvider implements IInpaintProvider {
   readonly name = 'Auto-Limpieza Inteligente (Canvas)';
 
-  async inpaintRegions(imageElement: HTMLImageElement, bubbles: MangaBubble[]): Promise<string> {
+  async inpaintRegions(
+    imageElement: HTMLImageElement,
+    bubbles: MangaBubble[],
+    onProgress?: (event: PipelineProgressEvent) => void,
+  ): Promise<string> {
+    onProgress?.({
+      stage: 'inpaint',
+      message: 'Limpiando globos y fondos en Canvas...',
+      percent: 72,
+    });
     return autoCleanBalloonsOnCanvas(imageElement, bubbles);
+  }
+}
+
+export class LocalOnnxInpaintProvider implements IInpaintProvider {
+  readonly name: string;
+  private readonly engine: LocalCleanerEngine;
+  private readonly smartSkipWhite: boolean;
+  private readonly maskPaddingPx: number;
+  private readonly maskMode: CleanerMaskMode;
+
+  constructor(
+    engine: LocalCleanerEngine,
+    smartSkipWhite: boolean,
+    maskPaddingPx = 10,
+    maskMode: CleanerMaskMode = 'text-smart',
+  ) {
+    this.engine = engine;
+    this.smartSkipWhite = smartSkipWhite;
+    this.maskPaddingPx = maskPaddingPx;
+    this.maskMode = maskMode;
+    this.name =
+      engine === 'lama-manga-fp16'
+        ? 'LaMa-Manga FP16 Local'
+        : engine === 'aot-manga'
+          ? 'AOT-Manga Local (22 MB)'
+          : engine === 'lama-manga-int8'
+            ? 'LaMa-Manga INT8 Local'
+            : 'Auto-Limpieza Inteligente (Canvas)';
+  }
+
+  async inpaintRegions(
+    imageElement: HTMLImageElement,
+    bubbles: MangaBubble[],
+    onProgress?: (event: PipelineProgressEvent) => void,
+  ): Promise<string> {
+    const result = await localInpaintService.inpaintBalloons(imageElement, bubbles, {
+      engine: this.engine,
+      smartSkipWhite: this.smartSkipWhite,
+      maskPaddingPx: this.maskPaddingPx,
+      maskMode: this.maskMode,
+      onProgress: (p) =>
+        onProgress?.({
+          stage: 'inpaint',
+          message: p.message,
+          percent: p.percent,
+        }),
+    });
+    return result.dataUrl;
   }
 }
 
@@ -489,6 +589,7 @@ export class BackendInpaintProvider implements IInpaintProvider {
   async inpaintRegions(
     imageElement: HTMLImageElement,
     bubbles: MangaBubble[],
+    _onProgress?: (event: PipelineProgressEvent) => void,
   ): Promise<string> {
     const width = imageElement.naturalWidth || imageElement.width;
     const height = imageElement.naturalHeight || imageElement.height;
@@ -742,6 +843,24 @@ export class AIPipelineOrchestrator {
     if (next.nvidiaProxyUrl !== undefined) {
       saveNvidiaProxyUrl(next.nvidiaProxyUrl);
     }
+    if (next.localCleanerEngine !== undefined) {
+      saveLocalCleanerEngine(next.localCleanerEngine);
+      if (next.localCleanerEngine === 'canvas-fast') {
+        localInpaintService.terminate();
+      }
+    }
+    if (next.cleanerSmartSkipWhite !== undefined) {
+      saveCleanerSmartSkipWhite(next.cleanerSmartSkipWhite);
+    }
+    if (next.cleanerMaskPaddingPx !== undefined) {
+      saveCleanerMaskPaddingPx(next.cleanerMaskPaddingPx);
+    }
+    if (next.cleanerMaskMode !== undefined) {
+      saveCleanerMaskMode(next.cleanerMaskMode);
+    }
+    if (next.autoDetectFilters !== undefined) {
+      saveAutoDetectFilters(next.autoDetectFilters);
+    }
     if (next.sourceLang !== undefined && typeof window !== 'undefined' && window.localStorage) {
       try {
         window.localStorage.setItem(SOURCE_LANG_STORAGE, next.sourceLang);
@@ -771,6 +890,7 @@ export class AIPipelineOrchestrator {
 
   releaseLocalOcrMemory(): void {
     localOcrService.terminate();
+    localInpaintService.terminate();
   }
 
   private hasActiveCloudKey(): boolean {
@@ -810,7 +930,15 @@ export class AIPipelineOrchestrator {
     if (this.config.mode === 'backend-server') {
       return new BackendInpaintProvider(this.config.serverUrl);
     }
-    return new SmartCanvasInpaintProvider();
+    if (this.config.localCleanerEngine === 'canvas-fast') {
+      return new SmartCanvasInpaintProvider();
+    }
+    return new LocalOnnxInpaintProvider(
+      this.config.localCleanerEngine,
+      this.config.cleanerSmartSkipWhite,
+      this.config.cleanerMaskPaddingPx,
+      this.config.cleanerMaskMode,
+    );
   }
 
   private getTranslationProvider(): ITranslationProvider {
@@ -933,6 +1061,27 @@ export class AIPipelineOrchestrator {
       };
     }
 
+    if (
+      this.config.hybridOcrEngine === 'rapidocr-native' &&
+      isNativeDetectorOcrAvailable()
+    ) {
+      const readings = await runNativeRapidOcrForBubbles(
+        imageElement,
+        [bubble],
+        this.config.sourceLang,
+        (prog) =>
+          onProgress?.({
+            stage: 'ocr',
+            message: `${prog.message}${queueSuffix}`,
+            percent: prog.percent,
+          }),
+      );
+      return {
+        sourceText: readings[0]?.text ?? '',
+        confidence: readings[0]?.confidence,
+      };
+    }
+
     const tessLang = resolveTesseractLang(this.config.sourceLang, profile.sourceLang);
     const readings = await localOcrService.readBubbles(
       imageElement,
@@ -949,6 +1098,29 @@ export class AIPipelineOrchestrator {
       sourceText: readings[0]?.text ?? '',
       confidence: readings[0]?.confidence,
     };
+  }
+
+  async runAutoDetectPage(
+    imageElement: HTMLImageElement,
+    onProgress?: (event: PipelineProgressEvent) => void,
+  ): Promise<{ bubbles: MangaBubble[]; skippedWatermarks: number }> {
+    const { regions, skippedWatermarks } = await autoDetectAndReadPageNative(
+      imageElement,
+      this.config.sourceLang,
+      this.config.autoDetectFilters,
+      (p) => onProgress?.({ stage: 'ocr', message: p.message, percent: p.percent }),
+    );
+    const bubbles: MangaBubble[] = regions.map((r, idx) => ({
+      id: `bubble-${Date.now()}-${idx + 1}`,
+      bbox: r.bbox,
+      shape: r.shape,
+      role: r.role,
+      sourceText: r.sourceText,
+      translatedText: '',
+      confidence: r.confidence,
+      visible: true,
+    }));
+    return { bubbles, skippedWatermarks };
   }
 
   async runOcr(
@@ -1003,6 +1175,36 @@ export class AIPipelineOrchestrator {
       });
     }
 
+    if (
+      this.config.mode === 'browser-hybrid' &&
+      this.config.hybridOcrEngine === 'rapidocr-native' &&
+      isNativeDetectorOcrAvailable()
+    ) {
+      if (!imageElement) {
+        throw new Error('Se requiere una imagen cargada para RapidOCR nativo.');
+      }
+      // If user hasn't drawn boxes yet, automatically detect all bubbles/SFX/floating text!
+      if (!existingBubbles || existingBubbles.length === 0) {
+        const { bubbles: autoBubbles } = await this.runAutoDetectPage(imageElement, onProgress);
+        return autoBubbles;
+      }
+      const readings = await runNativeRapidOcrForBubbles(
+        imageElement,
+        existingBubbles,
+        this.config.sourceLang,
+        (p) => onProgress?.({ stage: 'ocr', message: p.message, percent: p.percent }),
+      );
+      const byId = new Map(readings.map((r) => [r.id, r]));
+      return existingBubbles.map((b) => {
+        const r = byId.get(b.id);
+        return {
+          ...b,
+          sourceText: r?.text || b.sourceText,
+          confidence: r?.confidence ?? b.confidence,
+        };
+      });
+    }
+
     const provider = this.getOcrProvider(profile);
     const detected = await provider.detectAndRead(
       imageDataUrl,
@@ -1030,9 +1232,39 @@ export class AIPipelineOrchestrator {
     });
   }
 
-  async runInpaint(imageElement: HTMLImageElement, bubbles: MangaBubble[]): Promise<string> {
+  async runInpaint(
+    imageElement: HTMLImageElement,
+    bubbles: MangaBubble[],
+    onProgress?: (event: PipelineProgressEvent) => void,
+  ): Promise<string> {
     const provider = this.getInpaintProvider();
-    return provider.inpaintRegions(imageElement, bubbles);
+    return provider.inpaintRegions(imageElement, bubbles, onProgress);
+  }
+
+  async runSingleBubbleInpaint(
+    imageElement: HTMLImageElement,
+    existingInpaintedImage: HTMLImageElement | null,
+    bubble: MangaBubble,
+    onProgress?: (event: PipelineProgressEvent) => void,
+  ): Promise<string> {
+    if (this.config.mode === 'backend-server') {
+      const provider = new BackendInpaintProvider(this.config.serverUrl);
+      return provider.inpaintRegions(existingInpaintedImage ?? imageElement, [bubble], onProgress);
+    }
+    const result = await localInpaintService.inpaintBalloons(imageElement, [bubble], {
+      engine: this.config.localCleanerEngine,
+      smartSkipWhite: this.config.cleanerSmartSkipWhite,
+      maskPaddingPx: this.config.cleanerMaskPaddingPx,
+      maskMode: this.config.cleanerMaskMode,
+      existingInpaintedImage,
+      onProgress: (p) =>
+        onProgress?.({
+          stage: 'inpaint',
+          message: p.message,
+          percent: p.percent,
+        }),
+    });
+    return result.dataUrl;
   }
 
   async runTranslation(
@@ -1106,10 +1338,17 @@ export class AIPipelineOrchestrator {
 
       onProgress?.({
         stage: 'inpaint',
-        message: 'Auto-limpiando globos y fondos en Canvas...',
+        message:
+          this.config.localCleanerEngine === 'lama-manga-fp16'
+            ? 'Limpiando fondos con LaMa-Manga FP16...'
+            : this.config.localCleanerEngine === 'aot-manga'
+              ? 'Limpiando fondos con AOT-Manga (ultra rápido)...'
+              : this.config.localCleanerEngine === 'lama-manga-int8'
+                ? 'Limpiando fondos con LaMa-Manga INT8...'
+                : 'Auto-limpiando globos y fondos en Canvas...',
         percent: 72,
       });
-      const inpaintedUrl = await this.runInpaint(imageElement, processedBubbles);
+      const inpaintedUrl = await this.runInpaint(imageElement, processedBubbles, onProgress);
 
       onProgress?.({
         stage: 'translate',
@@ -1126,7 +1365,9 @@ export class AIPipelineOrchestrator {
       stage: 'ocr',
       message:
         this.config.mode === 'browser-hybrid'
-          ? `Iniciando OCR local en Web Worker (${tessLang})...`
+          ? this.config.hybridOcrEngine === 'rapidocr-native' && isNativeDetectorOcrAvailable()
+            ? `Iniciando Auto-Detector + RapidOCR Nativo (${this.config.sourceLang.toUpperCase()})...`
+            : `Iniciando OCR local en Web Worker (${tessLang})...`
           : this.config.mode === 'backend-server'
             ? 'Ejecutando manga-ocr en servidor FastAPI...'
             : 'Ejecutando OCR demo offline...',
@@ -1149,10 +1390,16 @@ export class AIPipelineOrchestrator {
       message:
         this.config.mode === 'backend-server'
           ? 'Limpiando texto original con LaMa (FastAPI)...'
-          : 'Auto-limpiando globos y fondos en Canvas...',
+          : this.config.localCleanerEngine === 'lama-manga-fp16'
+            ? 'Limpiando fondos con LaMa-Manga FP16...'
+            : this.config.localCleanerEngine === 'aot-manga'
+              ? 'Limpiando fondos con AOT-Manga (ultra rápido)...'
+              : this.config.localCleanerEngine === 'lama-manga-int8'
+                ? 'Limpiando fondos con LaMa-Manga INT8...'
+                : 'Auto-limpiando globos y fondos en Canvas...',
       percent: 58,
     });
-    const inpaintedUrl = await this.runInpaint(imageElement, detectedBubbles);
+    const inpaintedUrl = await this.runInpaint(imageElement, detectedBubbles, onProgress);
 
     onProgress?.({
       stage: 'translate',

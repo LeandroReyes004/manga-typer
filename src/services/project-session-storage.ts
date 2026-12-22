@@ -20,6 +20,8 @@ export interface ChapterPage {
   fileName: string;
   rawImage: string;
   inpaintedImage: string | null;
+  width?: number;
+  height?: number;
   balloons: MangaBubble[];
   layers: CanvasLayer[];
   activeLayerId: string;
@@ -58,6 +60,8 @@ export function createChapterPage(
   options?: {
     id?: string;
     inpaintedImage?: string | null;
+    width?: number;
+    height?: number;
     balloons?: MangaBubble[];
     layers?: CanvasLayer[];
     activeLayerId?: string;
@@ -71,6 +75,8 @@ export function createChapterPage(
     fileName,
     rawImage,
     inpaintedImage: options?.inpaintedImage ?? null,
+    ...(options?.width !== undefined ? { width: options.width } : {}),
+    ...(options?.height !== undefined ? { height: options.height } : {}),
     balloons: options?.balloons ?? [],
     layers,
     activeLayerId: options?.activeLayerId ?? BUILTIN_LAYER_IDS.defaultBrush,

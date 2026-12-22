@@ -3,6 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "main": "electron/main.cjs",
   "description": "Modular TypeScript architecture for an AI-assisted manga editor (OCR, Inpainting, Auto-Typesetting with project profiles and hybrid Local/API font resolution)",
   "scripts": {
     "dev": "vite",
@@ -12,12 +13,58 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "preview": "vite preview",
+    "desktop": "npm run build && node electron/launch.cjs",
+    "desktop:launch": "node electron/launch.cjs",
+    "desktop:build": "npm run build && electron-builder",
     "deploy:cf": "npm run build && npx wrangler pages deploy dist --project-name=manga-typer"
+  },
+  "build": {
+    "appId": "com.mangatyper.editor",
+    "productName": "Manga Typer AI Editor",
+    "npmRebuild": false,
+    "asar": true,
+    "asarUnpack": [
+      "node_modules/onnxruntime-node/**/*"
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "!electron/launch.cjs",
+      "package.json",
+      "!node_modules/onnxruntime-web/**/*",
+      "!node_modules/konva/**/*",
+      "!node_modules/react/**/*",
+      "!node_modules/react-dom/**/*",
+      "!node_modules/lucide-react/**/*",
+      "!node_modules/jszip/**/*",
+      "!node_modules/tesseract.js/**/*",
+      "!node_modules/onnxruntime-node/bin/napi-v*/darwin/**/*",
+      "!node_modules/onnxruntime-node/bin/napi-v*/linux/**/*",
+      "!node_modules/onnxruntime-node/bin/napi-v*/win32/arm64/**/*"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "portable": {
+      "artifactName": "Manga-Typer-AI-Editor-v${version}-Portable.exe"
+    }
   },
   "dependencies": {
     "jszip": "^3.10.2",
     "konva": "^9.3.20",
     "lucide-react": "^0.475.0",
+    "onnxruntime-node": "^1.31.1",
+    "onnxruntime-web": "^1.31.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "tesseract.js": "^7.0.0"
@@ -27,6 +74,8 @@
     "@types/react": "^19.0.10",
     "@types/react-dom": "^19.0.4",
     "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
     "tailwindcss": "^4.0.9",
     "typescript": "^5.7.3",
     "vite": "^6.2.0",

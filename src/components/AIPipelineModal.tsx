@@ -29,6 +29,7 @@ import {
   type AIPipelineConfig,
   type BackendHealthStatus,
   type CloudApiProvider,
+  type LocalCleanerEngine,
   type NvidiaModelId,
   type PipelineProgressEvent,
   type SourceLanguageOption,
@@ -38,7 +39,12 @@ import {
   SOURCE_LANGUAGE_LABELS,
   TARGET_LANGUAGE_LABELS,
 } from '../services/gemini-text-translator';
+import {
+  localInpaintService,
+  type InpaintCacheInfo,
+} from '../services/local-inpaint-service';
 import { localOcrService } from '../services/local-ocr-service';
+import { isNativeDetectorOcrAvailable } from '../services/native-detector-ocr-service';
 import {
   DEFAULT_NVIDIA_TEXT_MODEL,
   DEFAULT_NVIDIA_VISION_MODEL,
@@ -57,6 +63,7 @@ interface AIPipelineModalProps {
   onChangeConfig: (patch: Partial<AIPipelineConfig>) => void;
   onUpdateGlossary: (glossary: Record<string, string>) => void;
   onRunStage: (stage: 'ocr' | 'inpaint' | 'translate') => void;
+  onRunAutoDetect?: () => Promise<void>;
   onRunFullPipeline: () => Promise<void>;
 }
 
@@ -83,8 +90,10 @@ export function AIPipelineModal({
   onChangeConfig,
   onUpdateGlossary,
   onRunStage,
+  onRunAutoDetect,
   onRunFullPipeline,
 }: AIPipelineModalProps) {
+  const nativeDetectorReady = isNativeDetectorOcrAvailable();
   const [glossaryDraft, setGlossaryDraft] = useState(() => formatGlossaryToText(glossary));
   const [showGeminiKey, setShowGeminiKey] = useState(false);
   const [showNvidiaKey, setShowNvidiaKey] = useState(false);
@@ -93,6 +102,12 @@ export function AIPipelineModal({
   const [testingNvidia, setTestingNvidia] = useState(false);
   const [nvidiaSpeedResult, setNvidiaSpeedResult] = useState<NvidiaSpeedTestResult | null>(null);
   const [workerWarm, setWorkerWarm] = useState(false);
+  const [inpaintWorkerWarm, setInpaintWorkerWarm] = useState(false);
+  const [cleanerCache, setCleanerCache] = useState<InpaintCacheInfo>({
+    lamaMangaFp16Cached: false,
+    aotMangaCached: false,
+    lamaMangaInt8Cached: false,
+  });
 
   const isBusy = pipelineProgress !== null;
 
@@ -100,6 +115,8 @@ export function AIPipelineModal({
     if (open) {
       setGlossaryDraft(formatGlossaryToText(glossary));
       setWorkerWarm(localOcrService.isActive());
+      setInpaintWorkerWarm(localInpaintService.isActive());
+      void localInpaintService.checkCachedModels().then(setCleanerCache);
     }
   }, [open, glossary]);
 
@@ -150,7 +167,19 @@ export function AIPipelineModal({
 
   const handleReleaseWorker = () => {
     localOcrService.terminate(true);
+    localInpaintService.terminate(true);
     setWorkerWarm(false);
+    setInpaintWorkerWarm(false);
+  };
+
+  const handleClearCleanerCache = async () => {
+    await localInpaintService.clearCachedModels();
+    setInpaintWorkerWarm(false);
+    setCleanerCache({
+      lamaMangaFp16Cached: false,
+      aotMangaCached: false,
+      lamaMangaInt8Cached: false,
+    });
   };
 
   const handleRunFullFromModal = async () => {
@@ -321,7 +350,41 @@ export function AIPipelineModal({
                 <span className="text-[11px] font-semibold tracking-wider text-zinc-300 uppercase">
                   Motor de Lectura OCR
                 </span>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div
+                  className={`grid grid-cols-1 gap-2 ${
+                    nativeDetectorReady ? 'sm:grid-cols-3' : 'sm:grid-cols-2'
+                  }`}
+                >
+                  {nativeDetectorReady && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChangeConfig({
+                          hybridOcrEngine: 'rapidocr-native',
+                          nvidiaModel: DEFAULT_NVIDIA_TEXT_MODEL,
+                        })
+                      }
+                      className={`rounded-md border p-2 text-left transition ${
+                        config.hybridOcrEngine === 'rapidocr-native'
+                          ? 'border-sky-500 bg-sky-950/45 text-zinc-100'
+                          : 'border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:border-zinc-700'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="flex items-center gap-1.5 text-xs font-semibold">
+                          <Zap className="h-3.5 w-3.5 text-sky-400" />
+                          <span>RapidOCR Nativo</span>
+                        </span>
+                        <span className="rounded bg-sky-500/20 px-1 py-0.5 text-[9px] font-semibold text-sky-300">
+                          Rec. C++
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-[10px] text-zinc-400">
+                        PP-OCRv5/v3 local (EN / KO / JA, ~15 MB). Ultra rápido y mucho más preciso que Tesseract.
+                      </p>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() =>
@@ -338,10 +401,10 @@ export function AIPipelineModal({
                   >
                     <div className="flex items-center gap-1.5 text-xs font-semibold">
                       <ScanText className="h-3.5 w-3.5 text-indigo-400" />
-                      <span>Tesseract Local (Offline / Gratis)</span>
+                      <span>Tesseract Local</span>
                     </div>
                     <p className="mt-0.5 text-[10px] text-zinc-400">
-                      Binarización adaptativa + texto invertido en Web Worker. Traduce solo texto.
+                      OCR offline en navegador (Web Worker) con binarización y texto invertido.
                     </p>
                   </button>
 
@@ -362,14 +425,14 @@ export function AIPipelineModal({
                     <div className="flex items-center justify-between gap-1">
                       <span className="flex items-center gap-1.5 text-xs font-semibold">
                         <ScanEye className="h-3.5 w-3.5 text-emerald-400" />
-                        <span>Vision Recortes (1 llamada)</span>
+                        <span>Vision Recortes</span>
                       </span>
                       <span className="rounded bg-emerald-500/20 px-1 py-0.5 text-[9px] font-semibold text-emerald-300">
-                        Alta precisión
+                        Nube
                       </span>
                     </div>
                     <p className="mt-0.5 text-[10px] text-zinc-400">
-                      Recortes ≤512px en Gemini 2.5 Flash o NVIDIA Nemotron 3.5 Super VL 120B.
+                      Recortes ≤384px en Gemini 2.5 Flash o NVIDIA Nemotron VL 120B (1 llamada).
                     </p>
                   </button>
                 </div>
@@ -606,17 +669,255 @@ export function AIPipelineModal({
                     </>
                   )}
                 </span>
-                {workerWarm && (
+                {(workerWarm || inpaintWorkerWarm) && (
                   <button
                     type="button"
                     onClick={handleReleaseWorker}
                     className="flex items-center gap-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[10px] text-zinc-300 hover:border-rose-700 hover:text-rose-300"
                   >
                     <Trash2 className="h-2.5 w-2.5" />
-                    <span>Liberar RAM Worker</span>
+                    <span>Liberar RAM Workers</span>
                   </button>
                 )}
               </div>
+            </div>
+          )}
+
+          {/* Auto-Detector IA Local (Comic RT-DETR 10.6 MB + RapidOCR EN/KO/JA) */}
+          {nativeDetectorReady && config.mode !== 'backend-server' && (
+            <div className="space-y-2 rounded-lg border border-sky-500/30 bg-sky-950/15 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-sky-200 uppercase">
+                  <ScanEye className="h-3.5 w-3.5 text-sky-400" />
+                  <span>Auto-Detector Local (RT-DETR 10.6 MB + RapidOCR EN/KO/JA)</span>
+                </div>
+                {onRunAutoDetect && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void onRunAutoDetect()}
+                    className="flex items-center gap-1 rounded border border-sky-500/50 bg-sky-500/20 px-2.5 py-1 text-[10px] font-semibold text-sky-100 transition hover:bg-sky-500/30 disabled:opacity-50"
+                  >
+                    <ScanEye className="h-3 w-3" />
+                    <span>Auto-Detectar Página</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+                {(
+                  [
+                    { key: 'detectBubbles', label: 'Globos de diálogo' },
+                    { key: 'detectFloating', label: 'Texto flotante' },
+                    { key: 'detectSfx', label: 'SFX / Onomatopeyas' },
+                    { key: 'detectNarration', label: 'Cuadros narración' },
+                    { key: 'ignoreWatermarks', label: 'Ignorar marcas/créditos' },
+                  ] as const
+                ).map((item) => (
+                  <label
+                    key={item.key}
+                    className="flex cursor-pointer items-center justify-between gap-1.5 rounded border border-zinc-800/80 bg-zinc-950/70 px-2 py-1 text-[10px] text-zinc-200"
+                  >
+                    <span className="truncate">{item.label}</span>
+                    <input
+                      type="checkbox"
+                      checked={config.autoDetectFilters[item.key]}
+                      onChange={(e) =>
+                        onChangeConfig({
+                          autoDetectFilters: {
+                            ...config.autoDetectFilters,
+                            [item.key]: e.target.checked,
+                          },
+                        })
+                      }
+                      className="h-3.5 w-3.5 shrink-0 accent-sky-500"
+                    />
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Local AI Cleaner Selector (Manga-trained LaMa-Manga INT8 / FP16 + MI-GAN + Fast Canvas) */}
+          {config.mode !== 'backend-server' && (
+            <div className="space-y-2.5 rounded-lg border border-amber-500/30 bg-amber-950/10 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-amber-200 uppercase">
+                  <Eraser className="h-3.5 w-3.5 text-amber-400" />
+                  <span>Cleaner IA Local Especializado en Manga/Webtoon (ONNX)</span>
+                </div>
+                {(cleanerCache.lamaMangaFp16Cached ||
+                  cleanerCache.aotMangaCached ||
+                  cleanerCache.lamaMangaInt8Cached) && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void handleClearCleanerCache()}
+                    className="flex items-center gap-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[10px] text-zinc-300 transition hover:border-rose-600/60 hover:text-rose-300 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-2.5 w-2.5" />
+                    <span>Borrar caché ONNX</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                {(
+                  [
+                    {
+                      id: 'lama-manga-fp16',
+                      title: 'LaMa-Manga FP16',
+                      badge: cleanerCache.lamaMangaFp16Cached ? 'En caché · Rec.' : '~104 MB · Rec.',
+                      badgeCls: cleanerCache.lamaMangaFp16Cached
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : 'bg-amber-500/20 text-amber-300',
+                      desc: 'Máxima fidelidad anime/webtoon (~3s) sin tintes de cuantización en cielos y cabello.',
+                    },
+                    {
+                      id: 'aot-manga',
+                      title: 'AOT-Manga (22 MB)',
+                      badge: cleanerCache.aotMangaCached ? 'En caché · 1.3s' : '~22 MB · Rápido',
+                      badgeCls: cleanerCache.aotMangaCached
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : 'bg-sky-500/20 text-sky-300',
+                      desc: 'Modelo oficial de manga-image-translator: ultra rápido (~1.3s) y muy nítido en líneas.',
+                    },
+                    {
+                      id: 'lama-manga-int8',
+                      title: 'LaMa-Manga INT8',
+                      badge: cleanerCache.lamaMangaInt8Cached ? 'En caché' : '~57 MB',
+                      badgeCls: cleanerCache.lamaMangaInt8Cached
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : 'bg-zinc-800 text-zinc-300',
+                      desc: 'Versión comprimida de LaMa-Manga para equipos con poca memoria RAM.',
+                    },
+                    {
+                      id: 'canvas-fast',
+                      title: 'Canvas Rápido',
+                      badge: '0 MB',
+                      badgeCls: 'bg-zinc-800 text-zinc-300',
+                      desc: 'Sin IA: relleno opaco en globos blancos + difusión armónica instantánea.',
+                    },
+                  ] as Array<{
+                    id: LocalCleanerEngine;
+                    title: string;
+                    badge: string;
+                    badgeCls: string;
+                    desc: string;
+                  }>
+                ).map((item) => {
+                  const active = config.localCleanerEngine === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => onChangeConfig({ localCleanerEngine: item.id })}
+                      className={`rounded-md border p-2 text-left transition ${
+                        active
+                          ? 'border-amber-500/80 bg-amber-950/35 text-zinc-100'
+                          : 'border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:border-zinc-700'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[11px] font-semibold">{item.title}</span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[9px] font-semibold ${item.badgeCls}`}
+                        >
+                          {item.badge}
+                        </span>
+                      </div>
+                      <div className="mt-1 text-[10px] leading-snug text-zinc-400">
+                        {item.desc}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {config.localCleanerEngine !== 'canvas-fast' && (
+                <div className="space-y-2">
+                  {/* Smart Text-Stroke Mask vs Full Box */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-zinc-800/80 bg-zinc-950/65 px-2.5 py-1.5">
+                    <div className="text-[10px] text-zinc-300">
+                      <strong className="text-zinc-100">Detección de máscara:</strong>{' '}
+                      <span className="text-zinc-400">
+                        &quot;Solo Letras&quot; protege cabello, ropa y bordes de viñeta.
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onChangeConfig({ cleanerMaskMode: 'text-smart' })}
+                        className={`rounded border px-2 py-0.5 text-[10px] font-medium transition ${
+                          config.cleanerMaskMode === 'text-smart'
+                            ? 'border-emerald-500/70 bg-emerald-500/20 text-emerald-200'
+                            : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        Solo Letras (Rec.)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onChangeConfig({ cleanerMaskMode: 'full-box' })}
+                        className={`rounded border px-2 py-0.5 text-[10px] font-medium transition ${
+                          config.cleanerMaskMode === 'full-box'
+                            ? 'border-amber-500/70 bg-amber-500/20 text-amber-200'
+                            : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        Caja Completa
+                      </button>
+                    </div>
+                  </div>
+
+                  <label className="flex cursor-pointer items-center justify-between gap-2 rounded-md border border-zinc-800/80 bg-zinc-950/65 px-2.5 py-1.5 text-[10px] text-zinc-300">
+                    <span>
+                      <strong className="text-zinc-100">Modo Híbrido Inteligente:</strong> saltar IA
+                      en globos blancos lisos (&lt;1 ms) y usar IA solo en fondos pintados,
+                      degradados, tramas o SFX.
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={config.cleanerSmartSkipWhite}
+                      onChange={(e) =>
+                        onChangeConfig({ cleanerSmartSkipWhite: e.target.checked })
+                      }
+                      className="h-3.5 w-3.5 shrink-0 accent-amber-500"
+                    />
+                  </label>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-zinc-800/80 bg-zinc-950/65 px-2.5 py-1.5">
+                    <div className="text-[10px] text-zinc-300">
+                      <strong className="text-zinc-100">Expansión de máscara:</strong>{' '}
+                      <span className="text-zinc-400">
+                        evita bordes de letras cortadas o halos en SFX.
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      {(
+                        [
+                          { px: 4, label: 'Ajustado +4px' },
+                          { px: 10, label: 'Normal +10px' },
+                          { px: 16, label: 'Amplio +16px' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.px}
+                          type="button"
+                          onClick={() => onChangeConfig({ cleanerMaskPaddingPx: opt.px })}
+                          className={`rounded border px-2 py-0.5 text-[10px] font-medium transition ${
+                            config.cleanerMaskPaddingPx === opt.px
+                              ? 'border-amber-500/70 bg-amber-500/20 text-amber-200'
+                              : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

@@ -3,7 +3,9 @@ import {
   AlertTriangle,
   CheckCircle2,
   Download,
+  Eraser,
   FolderSearch,
+  Loader2,
   Palette,
   Plus,
   RotateCcw,
@@ -35,6 +37,8 @@ interface InspectorPanelProps {
   localFontsSupported: boolean;
   onScanLocalFonts: () => void;
   onUpdateBubble: (id: string, patch: Partial<MangaBubble>) => void;
+  onCleanSingleBubble: (bubble: MangaBubble) => void;
+  isCleaningSingleBubble?: boolean;
   onUpdateProfileStyle: (role: TextRole, patch: Partial<RoleStyleRule>) => void;
   onUpdateProfileFont: (role: TextRole, primaryFamily: string, googleFontName?: string) => void;
   onDuplicateProfile: (name: string, seriesTitle: string) => void;
@@ -321,6 +325,8 @@ export function InspectorPanel({
   localFontsSupported,
   onScanLocalFonts,
   onUpdateBubble,
+  onCleanSingleBubble,
+  isCleaningSingleBubble = false,
   onUpdateProfileStyle,
   onUpdateProfileFont,
   onDuplicateProfile,
@@ -435,6 +441,24 @@ export function InspectorPanel({
                   <span>Búsqueda binaria: {layout.iterations} iter.</span>
                   <span>Huérfanas: {layout.hasOrphan ? 'Detectada' : 'Evitada'}</span>
                 </div>
+
+                <button
+                  type="button"
+                  disabled={isCleaningSingleBubble}
+                  onClick={() => onCleanSingleBubble(bubble)}
+                  className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 py-1.5 text-[11px] font-medium text-amber-200 transition hover:bg-amber-500/20 disabled:opacity-50"
+                >
+                  {isCleaningSingleBubble ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Eraser className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {isCleaningSingleBubble
+                      ? 'Limpiando este globo...'
+                      : 'Limpiar / Re-limpiar solo este globo'}
+                  </span>
+                </button>
               </div>
 
               {/* Role & shape */}

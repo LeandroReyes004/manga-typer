@@ -26,9 +26,14 @@ El proyecto sigue una separación estricta en tres capas para que el núcleo tip
    - `konva-render-driver.ts`: Implementación de `IRenderDriver` sobre **Konva.js** (render de imagen Raw, Inpainting, capas raster/pincel con trama screentone, degradados en texto, guías interactivas, pan con `Space`/rueda central, dibujo continuo de globos con filtro anti-clic `< 24x18px` y exportación a resolución nativa).
    - `canvas-measurer.ts`: Medidor real de texto en `Canvas2D` implementando `ITextMeasurer`.
    - `font-resolver.ts`: Estrategia híbrida de fuentes (**Local Font Access API → Fuentes cargadas por el usuario `.ttf/.otf/.woff2` → Sistema → CDN/Google Fonts**).
-   - `canvas-inpainter.ts`: Limpieza automática sin Python:
+   - `canvas-inpainter.ts`: Clasificador y limpieza rápida sin Python:
      - Detecta si existe un globo cerrado de color sólido (muestreo del anillo interior 8–12%) vs. trama/screentone (*patch-cloning*) vs. **texto flotante sobre fondo pintado/oscuro**.
      - En fondos ilustrados o sin globo blanco cerrado, **nunca rellena de blanco**: aplica difusión bilineal desde los 4 bordes (**Coons patch**) + suavizado elíptico para preservar el arte original.
+   - `local-inpaint-worker.ts` y `local-inpaint-service.ts`: **Cleaner IA Local 100 % en navegador (`onnxruntime-web` en Web Worker)**:
+     - Selector entre **MI-GAN Local** (`migan_pipeline_v2.onnx`, ~29.5 MB, ultra rápido por defecto), **LaMa ONNX** (`Carve/LaMa-ONNX/lama_fp32.onnx`, ~208 MB, máxima calidad en arte complejo y screentones) y **Canvas Rápido** (0 MB).
+     - **Modo Híbrido Inteligente:** Limpia globos blancos lisos en `< 1 ms` con Canvas2D y envía únicamente recortes `512×512` con contexto de fondos complejos/pintados/tramas/SFX al modelo ONNX, recomponiendo solo el área enmascarada con borde suavizado (*feathering*) para no degradar el resto de la página.
+     - Ejecuta en **WebGPU** cuando está disponible y cae automáticamente a **WASM SIMD** (`numThreads = 1`, sin requerir COOP/COEP, cargando los binarios WASM desde jsDelivr CDN para mantener `dist/` ligero en Cloudflare Pages).
+     - Persiste los pesos descargados en **Cache Storage (`manga-typer-onnx-inpaint-v1`)** con progreso de descarga en vivo, auto-terminación del worker tras inactividad y fallback automático a Canvas si no hay red.
    - `local-ocr-worker.ts` y `local-ocr-service.ts`: Web Worker perezoso con `tesseract.js` (`jpn_vert`, `kor`, `eng`), `OffscreenCanvas`, escalado 2x en globos pequeños, **auto-inversión de texto claro sobre fondo oscuro**, binarización nítida y `tessedit_pageseg_mode: 6`. Libera RAM terminando el worker cuando no se usa.
    - `nvidia-nim-client.ts`: Cliente unificado para **NVIDIA NIM API** (`/nvidia-api/v1/chat/completions`).
    - `gemini-text-translator.ts`: Cliente directo para **Google Gemini (`gemini-2.5-flash`)** en modo solo texto y modo Vision Recortes.
@@ -48,6 +53,12 @@ El proyecto sigue una separación estricta en tres capas para que el núcleo tip
    - `ProfileManagerModal.tsx`: Creación, duplicación y edición de perfiles por serie (fuentes por rol, carga de fuentes `.ttf/.otf/.woff2` y glosario de la serie).
    - `AIPipelineModal.tsx`: Configuración de motores IA, proveedores Cloud, selector de modelos + ID personalizado, prueba de velocidad y ejecución paso a paso o completa.
    - `ShareTesterModal.tsx`: Generación de enlaces `#tester=...`, exportación `.mtyper-key.json` e instrucciones de despliegue/túnel.
+   - `ErrorBoundary.tsx` y `DiagnosticsMonitor.tsx`: Recuperación ante fallos de React sin pantalla blanca + indicador flotante en tiempo real (**Sistema OK / Avisos / Errores**) con chequeos de salud (Entorno Desktop/Web, WebGPU/WASM, caché MI-GAN/LaMa, IndexedDB, RAM JS Heap) y log filtrable con exportación JSON y ocultado automático de API Keys (`src/services/error-monitor.ts`).
+
+4. **`electron/` y `public/` (Programa de Escritorio + PWA):**
+   - `electron/main.cjs` y `electron/preload.cjs`: App de escritorio nativa sobre Electron con servidor local interno para `dist/`, proxy `/nvidia-api/*` integrado (cero CORS en escritorio), menú nativo (`Diagnóstico → DevTools / Carpeta de logs`) y guardado persistente de crashes en `%APPDATA%/manga-typer/logs/diagnostics.log`.
+   - `public/manifest.webmanifest` y `public/icon.svg`: Permite instalar la app como PWA independiente desde Chrome/Edge.
+   - Scripts en `package.json`: `npm run desktop` (abre ventana nativa) y `npm run desktop:build` (genera `.exe` portable Windows x64 en `release/`).
 
 ---
 

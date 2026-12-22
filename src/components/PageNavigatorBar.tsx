@@ -11,6 +11,7 @@ interface PageNavigatorBarProps {
   activePageIndex: number;
   onSelectPage: (index: number) => void;
   onAddPages: (files: File[]) => void;
+  onOpenDesktopPicker?: () => void;
   onRemovePage: (index: number) => void;
 }
 
@@ -19,6 +20,7 @@ export function PageNavigatorBar({
   activePageIndex,
   onSelectPage,
   onAddPages,
+  onOpenDesktopPicker,
   onRemovePage,
 }: PageNavigatorBarProps) {
   const total = pages.length;
@@ -109,24 +111,36 @@ export function PageNavigatorBar({
         })}
 
         {/* Append more pages button */}
-        <label
-          title="Añadir más páginas al capítulo actual"
-          className="flex h-10 shrink-0 cursor-pointer items-center gap-1 rounded border border-dashed border-zinc-700 bg-zinc-900/50 px-2 text-[10px] font-medium text-zinc-400 transition hover:border-indigo-500/70 hover:text-indigo-300"
-        >
-          <ImagePlus className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">+ Páginas</span>
-          <input
-            type="file"
-            multiple
-            accept="image/*"
-            className="hidden"
-            onChange={(e) => {
-              const files = Array.from(e.target.files ?? []);
-              if (files.length > 0) onAddPages(files);
-              e.target.value = '';
-            }}
-          />
-        </label>
+        {onOpenDesktopPicker ? (
+          <button
+            type="button"
+            onClick={onOpenDesktopPicker}
+            title="Añadir más páginas al capítulo actual"
+            className="flex h-10 shrink-0 cursor-pointer items-center gap-1 rounded border border-dashed border-zinc-700 bg-zinc-900/50 px-2 text-[10px] font-medium text-zinc-400 transition hover:border-indigo-500/70 hover:text-indigo-300"
+          >
+            <ImagePlus className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">+ Páginas</span>
+          </button>
+        ) : (
+          <label
+            title="Añadir más páginas al capítulo actual"
+            className="flex h-10 shrink-0 cursor-pointer items-center gap-1 rounded border border-dashed border-zinc-700 bg-zinc-900/50 px-2 text-[10px] font-medium text-zinc-400 transition hover:border-indigo-500/70 hover:text-indigo-300"
+          >
+            <ImagePlus className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">+ Páginas</span>
+            <input
+              type="file"
+              multiple
+              accept=".png,.jpg,.jpeg,.webp,.bmp"
+              className="hidden"
+              onChange={(e) => {
+                const files = Array.from(e.target.files ?? []);
+                if (files.length > 0) onAddPages(files);
+                e.target.value = '';
+              }}
+            />
+          </label>
+        )}
       </div>
     </div>
   );

@@ -226,33 +226,9 @@ function analyzeBalloonRing(
 }
 
 /**
- * Smooths a 1D RGB edge profile with a small box window so stray text pixels near the border
- * do not streak across the interpolated patch.
- */
-function smoothEdgeProfile(profile: Array<[number, number, number]>, radius = 4): Array<[number, number, number]> {
-  const n = profile.length;
-  const out: Array<[number, number, number]> = new Array(n);
-  for (let i = 0; i < n; i += 1) {
-    let r = 0;
-    let g = 0;
-    let b = 0;
-    let count = 0;
-    const start = Math.max(0, i - radius);
-    const end = Math.min(n - 1, i + radius);
-    for (let k = start; k <= end; k += 1) {
-      r += profile[k][0];
-      g += profile[k][1];
-      b += profile[k][2];
-      count += 1;
-    }
-    out[i] = [r / count, g / count, b / count];
-  }
-  return out;
-}
-
-/**
- * 4-edge Coons Patch bilinear diffusion + Gaussian blur (6px) inside a soft elliptical mask.
- * Ideal for floating webtoon/manhwa text on dark, painted, or gradient artwork without a white balloon.
+ * Fast multi-scale Laplace / Harmonic inward diffusion solver (replaces global Coons cross-projection).
+ * Unlike Coons bilinear patches, solving ∇²u = 0 strictly inside the masked box NEVER projects
+ * lightning bolts or panel gutters as horizontal/vertical plaid beams across the artwork.
  */
 function paintBilinearDiffusionInpaint(
   targetCtx: CanvasRenderingContext2D,
@@ -261,132 +237,140 @@ function paintBilinearDiffusionInpaint(
 ): void {
   const { width: imgW, height: imgH, data } = imageData;
   const { x, y, width, height, rotation = 0 } = bbox;
-  const patchW = clamp(Math.round(width), 8, imgW);
-  const patchH = clamp(Math.round(height), 8, imgH);
 
-  const readRgb = (px: number, py: number): [number, number, number] => {
-    const ix = clamp(Math.round(px), 0, imgW - 1);
-    const iy = clamp(Math.round(py), 0, imgH - 1);
-    const off = (iy * imgW + ix) * 4;
-    return [data[off], data[off + 1], data[off + 2]];
-  };
+  // Expand slightly outward (+6px) so letter strokes/glows near the box edge are fully covered
+  const expand = clamp(Math.round(Math.min(width, height) * 0.06), 4, 10);
+  const bx = clamp(Math.floor(x - expand), 0, imgW - 8);
+  const by = clamp(Math.floor(y - expand), 0, imgH - 8);
+  const bw = clamp(Math.ceil(width + expand * 2), 8, imgW - bx);
+  const bh = clamp(Math.ceil(height + expand * 2), 8, imgH - by);
 
-  // Sample outer boundary profiles along all 4 sides
-  const topRaw: Array<[number, number, number]> = [];
-  const bottomRaw: Array<[number, number, number]> = [];
-  for (let i = 0; i < patchW; i += 1) {
-    topRaw.push(readRgb(x + i, y + 1));
-    bottomRaw.push(readRgb(x + i, y + patchH - 2));
-  }
+  // Sample a slightly larger ring around the box for boundary Dirichlet conditions
+  const ring = 4;
+  const sx = clamp(bx - ring, 0, imgW - 1);
+  const sy = clamp(by - ring, 0, imgH - 1);
+  const sw = clamp(bw + ring * 2, 10, imgW - sx);
+  const sh = clamp(bh + ring * 2, 10, imgH - sy);
 
-  const leftRaw: Array<[number, number, number]> = [];
-  const rightRaw: Array<[number, number, number]> = [];
-  for (let j = 0; j < patchH; j += 1) {
-    leftRaw.push(readRgb(x + 1, y + j));
-    rightRaw.push(readRgb(x + patchW - 2, y + j));
-  }
+  // Solve on a compact grid (max 72px side) for <2ms real-time harmonic diffusion
+  const maxGrid = 72;
+  const scale = Math.min(1, maxGrid / Math.max(sw, sh));
+  const gw = Math.max(12, Math.round(sw * scale));
+  const gh = Math.max(12, Math.round(sh * scale));
 
-  const top = smoothEdgeProfile(topRaw, 5);
-  const bottom = smoothEdgeProfile(bottomRaw, 5);
-  const left = smoothEdgeProfile(leftRaw, 5);
-  const right = smoothEdgeProfile(rightRaw, 5);
+  const gridR = new Float32Array(gw * gh);
+  const gridG = new Float32Array(gw * gh);
+  const gridB = new Float32Array(gw * gh);
+  const isHole = new Uint8Array(gw * gh);
 
-  const c00: [number, number, number] = [
-    (top[0][0] + left[0][0]) / 2,
-    (top[0][1] + left[0][1]) / 2,
-    (top[0][2] + left[0][2]) / 2,
-  ];
-  const c10: [number, number, number] = [
-    (top[patchW - 1][0] + right[0][0]) / 2,
-    (top[patchW - 1][1] + right[0][1]) / 2,
-    (top[patchW - 1][2] + right[0][2]) / 2,
-  ];
-  const c01: [number, number, number] = [
-    (bottom[0][0] + left[patchH - 1][0]) / 2,
-    (bottom[0][1] + left[patchH - 1][1]) / 2,
-    (bottom[0][2] + left[patchH - 1][2]) / 2,
-  ];
-  const c11: [number, number, number] = [
-    (bottom[patchW - 1][0] + right[patchH - 1][0]) / 2,
-    (bottom[patchW - 1][1] + right[patchH - 1][1]) / 2,
-    (bottom[patchW - 1][2] + right[patchH - 1][2]) / 2,
-  ];
+  const holeMinX = Math.max(2, Math.floor(((bx - sx) / sw) * gw));
+  const holeMaxX = Math.min(gw - 3, Math.ceil(((bx + bw - sx) / sw) * gw));
+  const holeMinY = Math.max(2, Math.floor(((by - sy) / sh) * gh));
+  const holeMaxY = Math.min(gh - 3, Math.ceil(((by + bh - sy) / sh) * gh));
 
-  // Build Coons-patch interpolated RGB surface
-  const interpCanvas = document.createElement('canvas');
-  interpCanvas.width = patchW;
-  interpCanvas.height = patchH;
-  const interpCtx = interpCanvas.getContext('2d');
-  if (!interpCtx) return;
+  // Initialize boundary pixels from raw image; compute boundary mean to seed interior
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+  let bCount = 0;
 
-  const outData = interpCtx.createImageData(patchW, patchH);
-  const pixels = outData.data;
-  const maxX = Math.max(1, patchW - 1);
-  const maxY = Math.max(1, patchH - 1);
-
-  for (let py = 0; py < patchH; py += 1) {
-    const v = py / maxY;
-    const invV = 1 - v;
-    const lCol = left[py];
-    const rCol = right[py];
-
-    for (let px = 0; px < patchW; px += 1) {
-      const u = px / maxX;
-      const invU = 1 - u;
-      const tRow = top[px];
-      const bRow = bottom[px];
-
-      const off = (py * patchW + px) * 4;
-      for (let ch = 0; ch < 3; ch += 1) {
-        const horiz = invU * lCol[ch] + u * rCol[ch];
-        const vert = invV * tRow[ch] + v * bRow[ch];
-        const corner =
-          invU * invV * c00[ch] +
-          u * invV * c10[ch] +
-          invU * v * c01[ch] +
-          u * v * c11[ch];
-        pixels[off + ch] = clamp(Math.round(horiz + vert - corner), 0, 255);
+  for (let gy = 0; gy < gh; gy += 1) {
+    const srcY = clamp(Math.round(sy + (gy / Math.max(1, gh - 1)) * (sh - 1)), 0, imgH - 1);
+    for (let gx = 0; gx < gw; gx += 1) {
+      const idx = gy * gw + gx;
+      const inside = gx >= holeMinX && gx <= holeMaxX && gy >= holeMinY && gy <= holeMaxY;
+      if (inside) {
+        isHole[idx] = 1;
+      } else {
+        const srcX = clamp(Math.round(sx + (gx / Math.max(1, gw - 1)) * (sw - 1)), 0, imgW - 1);
+        const off = (srcY * imgW + srcX) * 4;
+        gridR[idx] = data[off];
+        gridG[idx] = data[off + 1];
+        gridB[idx] = data[off + 2];
+        sumR += data[off];
+        sumG += data[off + 1];
+        sumB += data[off + 2];
+        bCount += 1;
       }
-      pixels[off + 3] = 255;
     }
   }
-  interpCtx.putImageData(outData, 0, 0);
 
-  // Softly blur interpolated surface (6px Gaussian) to blend seamlessly with painted webtoon art
-  const blurredCanvas = document.createElement('canvas');
-  blurredCanvas.width = patchW;
-  blurredCanvas.height = patchH;
-  const blurCtx = blurredCanvas.getContext('2d');
-  if (!blurCtx) return;
+  const meanR = bCount > 0 ? sumR / bCount : 30;
+  const meanG = bCount > 0 ? sumG / bCount : 30;
+  const meanB = bCount > 0 ? sumB / bCount : 35;
 
-  blurCtx.save();
-  blurCtx.filter = 'blur(6px)';
-  // Overscan slightly by 8px on each edge so Gaussian blur never pulls transparent borders inward
-  blurCtx.drawImage(interpCanvas, -8, -8, patchW + 16, patchH + 16);
-  blurCtx.restore();
+  for (let i = 0; i < gw * gh; i += 1) {
+    if (isHole[i]) {
+      gridR[i] = meanR;
+      gridG[i] = meanG;
+      gridB[i] = meanB;
+    }
+  }
 
-  // Apply a soft elliptical radial mask so there are zero hard rectangular patch seams
-  const maskedCanvas = document.createElement('canvas');
-  maskedCanvas.width = patchW;
-  maskedCanvas.height = patchH;
-  const maskCtx = maskedCanvas.getContext('2d');
-  if (!maskCtx) return;
+  // Gauss-Seidel SOR (Successive Over-Relaxation, ω = 1.65) converges smoothly in ~60 sweeps
+  const omega = 1.65;
+  const iterations = 64;
+  for (let iter = 0; iter < iterations; iter += 1) {
+    for (let gy = holeMinY; gy <= holeMaxY; gy += 1) {
+      const row = gy * gw;
+      for (let gx = holeMinX; gx <= holeMaxX; gx += 1) {
+        const idx = row + gx;
+        const avgR = (gridR[idx - 1] + gridR[idx + 1] + gridR[idx - gw] + gridR[idx + gw]) * 0.25;
+        const avgG = (gridG[idx - 1] + gridG[idx + 1] + gridG[idx - gw] + gridG[idx + gw]) * 0.25;
+        const avgB = (gridB[idx - 1] + gridB[idx + 1] + gridB[idx - gw] + gridB[idx + gw]) * 0.25;
+        gridR[idx] += omega * (avgR - gridR[idx]);
+        gridG[idx] += omega * (avgG - gridG[idx]);
+        gridB[idx] += omega * (avgB - gridB[idx]);
+      }
+    }
+  }
 
-  maskCtx.save();
-  maskCtx.translate(patchW / 2, patchH / 2);
-  maskCtx.scale(patchW / 2, patchH / 2);
-  const radial = maskCtx.createRadialGradient(0, 0, 0.55, 0, 0, 1.0);
-  radial.addColorStop(0, 'rgba(255,255,255,1)');
-  radial.addColorStop(0.8, 'rgba(255,255,255,0.92)');
-  radial.addColorStop(1, 'rgba(255,255,255,0)');
-  maskCtx.fillStyle = radial;
-  maskCtx.beginPath();
-  maskCtx.arc(0, 0, 1.0, 0, Math.PI * 2);
-  maskCtx.fill();
-  maskCtx.restore();
+  const smallCanvas = document.createElement('canvas');
+  smallCanvas.width = gw;
+  smallCanvas.height = gh;
+  const smallCtx = smallCanvas.getContext('2d');
+  if (!smallCtx) return;
 
-  maskCtx.globalCompositeOperation = 'source-in';
-  maskCtx.drawImage(blurredCanvas, 0, 0);
+  const solvedImg = smallCtx.createImageData(gw, gh);
+  for (let i = 0; i < gw * gh; i += 1) {
+    const p = i * 4;
+    solvedImg.data[p] = clamp(Math.round(gridR[i]), 0, 255);
+    solvedImg.data[p + 1] = clamp(Math.round(gridG[i]), 0, 255);
+    solvedImg.data[p + 2] = clamp(Math.round(gridB[i]), 0, 255);
+    solvedImg.data[p + 3] = 255;
+  }
+  smallCtx.putImageData(solvedImg, 0, 0);
+
+  // Upscale smoothly and composite with a soft rounded-rect mask over the expanded box
+  const upscaled = document.createElement('canvas');
+  upscaled.width = sw;
+  upscaled.height = sh;
+  const upCtx = upscaled.getContext('2d');
+  if (!upCtx) return;
+  upCtx.imageSmoothingEnabled = true;
+  upCtx.imageSmoothingQuality = 'high';
+  upCtx.drawImage(smallCanvas, 0, 0, gw, gh, 0, 0, sw, sh);
+
+  const masked = document.createElement('canvas');
+  masked.width = sw;
+  masked.height = sh;
+  const mCtx = masked.getContext('2d');
+  if (!mCtx) return;
+
+  const rx = bx - sx;
+  const ry = by - sy;
+  const cornerR = Math.min(18, Math.min(bw, bh) * 0.25);
+
+  mCtx.save();
+  mCtx.fillStyle = '#ffffff';
+  mCtx.filter = 'blur(3px)';
+  mCtx.beginPath();
+  mCtx.roundRect(rx, ry, bw, bh, cornerR);
+  mCtx.fill();
+  mCtx.restore();
+
+  mCtx.globalCompositeOperation = 'source-in';
+  mCtx.drawImage(upscaled, 0, 0);
 
   const cx = x + width / 2;
   const cy = y + height / 2;
@@ -396,12 +380,13 @@ function paintBilinearDiffusionInpaint(
     targetCtx.rotate((rotation * Math.PI) / 180);
     targetCtx.translate(-cx, -cy);
   }
-  targetCtx.drawImage(maskedCanvas, x, y, width, height);
+  targetCtx.drawImage(masked, sx, sy, sw, sh);
   targetCtx.restore();
 }
 
 /**
- * Draws a feathered solid fill inside traditional flat white/monochrome speech balloons.
+ * Draws a crisp opaque interior core + subtle edge feather inside traditional flat white speech balloons
+ * so zero grey ghost letters remain near the inner border while preserving the black balloon outline.
  */
 function paintFeatheredSolidFill(
   targetCtx: CanvasRenderingContext2D,
@@ -412,7 +397,7 @@ function paintFeatheredSolidFill(
   const { x, y, width, height, rotation = 0 } = bbox;
   const cx = x + width / 2;
   const cy = y + height / 2;
-  const featherPx = clamp(Math.round(Math.min(width, height) * 0.03), 2, 7);
+  const fillColor = `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
 
   targetCtx.save();
   if (rotation) {
@@ -421,26 +406,48 @@ function paintFeatheredSolidFill(
     targetCtx.translate(-cx, -cy);
   }
 
-  targetCtx.fillStyle = `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
-  targetCtx.filter = `blur(${featherPx}px)`;
+  targetCtx.fillStyle = fillColor;
 
   if (shape === 'rectangle' || shape === 'caption') {
-    const padX = width * 0.065;
-    const padY = height * 0.065;
+    const padX = width * 0.045;
+    const padY = height * 0.045;
+    // 1. Subtle feathered outer halo
+    targetCtx.save();
+    targetCtx.filter = 'blur(2px)';
     targetCtx.fillRect(
       x + padX,
       y + padY,
       Math.max(4, width - padX * 2),
       Math.max(4, height - padY * 2),
     );
+    targetCtx.restore();
+    // 2. 100% opaque crisp inner core (eliminates faint ghost letters)
+    targetCtx.fillRect(
+      x + padX + 1.5,
+      y + padY + 1.5,
+      Math.max(4, width - (padX + 1.5) * 2),
+      Math.max(4, height - (padY + 1.5) * 2),
+    );
   } else {
-    const scale = shape === 'spiky' ? 0.72 : shape === 'cloud' ? 0.8 : 0.85;
+    const scale = shape === 'spiky' ? 0.78 : shape === 'cloud' ? 0.86 : 0.91;
+    const radX = Math.max(4, (width / 2) * scale);
+    const radY = Math.max(4, (height / 2) * scale);
+
+    // 1. Subtle 2px feathered edge
+    targetCtx.save();
+    targetCtx.filter = 'blur(2px)';
+    targetCtx.beginPath();
+    targetCtx.ellipse(cx, cy, radX, radY, 0, 0, Math.PI * 2);
+    targetCtx.fill();
+    targetCtx.restore();
+
+    // 2. 100% opaque inner core so edge text never bleeds through
     targetCtx.beginPath();
     targetCtx.ellipse(
       cx,
       cy,
-      Math.max(4, (width / 2) * scale),
-      Math.max(4, (height / 2) * scale),
+      Math.max(3, radX - 2),
+      Math.max(3, radY - 2),
       0,
       0,
       Math.PI * 2,
@@ -551,6 +558,107 @@ function paintScreentonePatchClone(
   targetCtx.restore();
 }
 
+export type BalloonCleaningKind = 'explicit-fill' | 'white-balloon' | 'screentone' | 'complex-art';
+
+export interface BalloonClassification {
+  kind: BalloonCleaningKind;
+  stats: RingStats;
+}
+
+/**
+ * Classifies a single bubble's background so the hybrid cleaner can decide whether
+ * an instant feathered white fill (<1 ms) suffices or if AI inpainting (MI-GAN / LaMa)
+ * should reconstruct painted/gradient/screentone/SFX regions.
+ */
+export function classifyBalloonForCleaning(
+  imageData: ImageData,
+  bubble: MangaBubble,
+): BalloonClassification {
+  const stats = analyzeBalloonRing(imageData, bubble.bbox, bubble.shape);
+
+  if (bubble.cleanFillColor) {
+    return { kind: 'explicit-fill', stats };
+  }
+
+  if (bubble.role === 'floating' || bubble.role === 'sfx') {
+    return { kind: 'complex-art', stats };
+  }
+
+  const hasClosedWhiteBalloon =
+    stats.medianLuminance >= 232 &&
+    stats.minEdgeLuminance >= 220 &&
+    stats.maxEdgeChroma < 16 &&
+    stats.chromaticity < 15 &&
+    stats.luminanceVariance < 240 &&
+    stats.edgeGradientSpan < 22;
+
+  if (hasClosedWhiteBalloon) {
+    return { kind: 'white-balloon', stats };
+  }
+
+  const isBwScreentone =
+    stats.chromaticity < 15 &&
+    stats.maxEdgeChroma < 18 &&
+    stats.luminanceVariance > 420 &&
+    stats.highFrequencyScore > 20 &&
+    stats.cleanSamplePoints.length >= 6;
+
+  if (isBwScreentone) {
+    return { kind: 'screentone', stats };
+  }
+
+  return { kind: 'complex-art', stats };
+}
+
+/**
+ * Applies the fast pure-Canvas cleaning strategy to a single bubble on `outputCtx`.
+ */
+export function cleanSingleBubbleOnCanvas(
+  outputCtx: CanvasRenderingContext2D,
+  sourceCanvas: HTMLCanvasElement,
+  imageData: ImageData,
+  bubble: MangaBubble,
+  precomputed?: BalloonClassification,
+): BalloonCleaningKind {
+  const classification = precomputed ?? classifyBalloonForCleaning(imageData, bubble);
+
+  if (classification.kind === 'explicit-fill' && bubble.cleanFillColor) {
+    const tmp = document.createElement('canvas');
+    tmp.width = 1;
+    tmp.height = 1;
+    const tCtx = tmp.getContext('2d')!;
+    tCtx.fillStyle = bubble.cleanFillColor;
+    tCtx.fillRect(0, 0, 1, 1);
+    const px = tCtx.getImageData(0, 0, 1, 1).data;
+    paintFeatheredSolidFill(outputCtx, bubble.bbox, bubble.shape, [px[0], px[1], px[2]]);
+    return 'explicit-fill';
+  }
+
+  if (classification.kind === 'white-balloon') {
+    paintFeatheredSolidFill(
+      outputCtx,
+      bubble.bbox,
+      bubble.shape,
+      classification.stats.dominantRgb,
+    );
+    return 'white-balloon';
+  }
+
+  if (classification.kind === 'screentone') {
+    paintScreentonePatchClone(
+      outputCtx,
+      sourceCanvas,
+      bubble.bbox,
+      bubble.shape,
+      classification.stats,
+    );
+    return 'screentone';
+  }
+
+  paintBilinearDiffusionInpaint(outputCtx, imageData, bubble.bbox);
+  return 'complex-art';
+}
+
 /**
  * Pure-browser Smart Canvas Auto-Inpainter (zero Python/LaMa dependency).
  * Automatically selects the best cleaning strategy per balloon:
@@ -587,55 +695,7 @@ export async function autoCleanBalloonsOnCanvas(
 
   for (const bubble of balloons) {
     if (bubble.visible === false) continue;
-
-    if (bubble.cleanFillColor) {
-      const tmp = document.createElement('canvas');
-      tmp.width = 1;
-      tmp.height = 1;
-      const tCtx = tmp.getContext('2d')!;
-      tCtx.fillStyle = bubble.cleanFillColor;
-      tCtx.fillRect(0, 0, 1, 1);
-      const px = tCtx.getImageData(0, 0, 1, 1).data;
-      paintFeatheredSolidFill(outputCtx, bubble.bbox, bubble.shape, [px[0], px[1], px[2]]);
-      continue;
-    }
-
-    const stats = analyzeBalloonRing(imageData, bubble.bbox, bubble.shape);
-
-    // Floating role explicitly signals unenclosed text over painted/blurred artwork:
-    // NEVER fill with solid white — always diffuse cleanly from the 4 edges.
-    if (bubble.role === 'floating') {
-      paintBilinearDiffusionInpaint(outputCtx, imageData, bubble.bbox);
-      continue;
-    }
-
-    // Strictly verify a closed bright-white speech balloon across ALL 4 edges before allowing solid white fill.
-    // If ANY edge is dark, colorful, or blurred artwork, use Coons 4-edge bilinear diffusion instead.
-    const hasClosedWhiteBalloon =
-      stats.medianLuminance >= 232 &&
-      stats.minEdgeLuminance >= 220 &&
-      stats.maxEdgeChroma < 16 &&
-      stats.chromaticity < 15 &&
-      stats.luminanceVariance < 240 &&
-      stats.edgeGradientSpan < 22;
-
-    // B&W halftone screentone texture (monochrome manga balloons)
-    const isBwScreentone =
-      !hasClosedWhiteBalloon &&
-      stats.chromaticity < 15 &&
-      stats.maxEdgeChroma < 18 &&
-      stats.luminanceVariance > 420 &&
-      stats.highFrequencyScore > 20 &&
-      stats.cleanSamplePoints.length >= 6;
-
-    if (hasClosedWhiteBalloon) {
-      paintFeatheredSolidFill(outputCtx, bubble.bbox, bubble.shape, stats.dominantRgb);
-    } else if (isBwScreentone) {
-      paintScreentonePatchClone(outputCtx, sourceCanvas, bubble.bbox, bubble.shape, stats);
-    } else {
-      // Dark, colorful, painted, or blurred background: ALWAYS use Coons bilinear diffusion
-      paintBilinearDiffusionInpaint(outputCtx, imageData, bubble.bbox);
-    }
+    cleanSingleBubbleOnCanvas(outputCtx, sourceCanvas, imageData, bubble);
   }
 
   return outputCanvas.toDataURL('image/png');
