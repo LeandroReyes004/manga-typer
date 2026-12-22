@@ -30,6 +30,8 @@ interface RingStats {
   minEdgeLuminance: number;
   /** Maximum chromatic saturation among the 4 edges */
   maxEdgeChroma: number;
+  /** True when the outer rectangular bbox edges themselves are flat white (safe for feathered fallback if flood escapes) */
+  outerRectIsFlatWhite: boolean;
   /** Average chromatic saturation along the perimeter (detects colored webtoon art vs B&W balloons) */
   chromaticity: number;
   cleanSamplePoints: Array<{ x: number; y: number }>;
@@ -127,6 +129,7 @@ function analyzeBalloonRing(
       edgeGradientSpan: 0,
       minEdgeLuminance: 255,
       maxEdgeChroma: 0,
+      outerRectIsFlatWhite: true,
       chromaticity: 0,
       cleanSamplePoints: [],
     };
@@ -164,45 +167,80 @@ function analyzeBalloonRing(
   };
 
   const steps = 10;
-  const topPts: Array<[number, number]> = [];
-  const botPts: Array<[number, number]> = [];
-  const leftPts: Array<[number, number]> = [];
-  const rightPts: Array<[number, number]> = [];
+  const rectTopPts: Array<[number, number]> = [];
+  const rectBotPts: Array<[number, number]> = [];
+  const rectLeftPts: Array<[number, number]> = [];
+  const rectRightPts: Array<[number, number]> = [];
 
   for (let i = 1; i < steps; i += 1) {
     const f = i / steps;
-    topPts.push([bbox.x + bbox.width * f, bbox.y + 2]);
-    botPts.push([bbox.x + bbox.width * f, bbox.y + bbox.height - 2]);
-    leftPts.push([bbox.x + 2, bbox.y + bbox.height * f]);
-    rightPts.push([bbox.x + bbox.width - 2, bbox.y + bbox.height * f]);
+    rectTopPts.push([bbox.x + bbox.width * f, bbox.y + 2]);
+    rectBotPts.push([bbox.x + bbox.width * f, bbox.y + bbox.height - 2]);
+    rectLeftPts.push([bbox.x + 2, bbox.y + bbox.height * f]);
+    rectRightPts.push([bbox.x + bbox.width - 2, bbox.y + bbox.height * f]);
   }
 
-  const edges = [
-    sampleEdgeMean(topPts),
-    sampleEdgeMean(botPts),
-    sampleEdgeMean(leftPts),
-    sampleEdgeMean(rightPts),
+  const rectEdges = [
+    sampleEdgeMean(rectTopPts),
+    sampleEdgeMean(rectBotPts),
+    sampleEdgeMean(rectLeftPts),
+    sampleEdgeMean(rectRightPts),
   ];
 
-  let edgeGradientSpan = 0;
-  let minEdgeLuminance = 255;
-  let maxEdgeChroma = 0;
+  const summarizeEdges = (edgeColors: Array<[number, number, number]>) => {
+    let span = 0;
+    let minLum = 255;
+    let maxChroma = 0;
+    for (let a = 0; a < edgeColors.length; a += 1) {
+      const lum = rgbLuminance(edgeColors[a][0], edgeColors[a][1], edgeColors[a][2]);
+      const chroma =
+        Math.max(edgeColors[a][0], edgeColors[a][1], edgeColors[a][2]) -
+        Math.min(edgeColors[a][0], edgeColors[a][1], edgeColors[a][2]);
+      if (lum < minLum) minLum = lum;
+      if (chroma > maxChroma) maxChroma = chroma;
 
-  for (let a = 0; a < edges.length; a += 1) {
-    const lum = rgbLuminance(edges[a][0], edges[a][1], edges[a][2]);
-    const chroma = Math.max(edges[a][0], edges[a][1], edges[a][2]) - Math.min(edges[a][0], edges[a][1], edges[a][2]);
-    if (lum < minEdgeLuminance) minEdgeLuminance = lum;
-    if (chroma > maxEdgeChroma) maxEdgeChroma = chroma;
-
-    for (let b = a + 1; b < edges.length; b += 1) {
-      const dist = Math.hypot(
-        edges[a][0] - edges[b][0],
-        edges[a][1] - edges[b][1],
-        edges[a][2] - edges[b][2],
-      );
-      if (dist > edgeGradientSpan) edgeGradientSpan = dist;
+      for (let b = a + 1; b < edgeColors.length; b += 1) {
+        const dist = Math.hypot(
+          edgeColors[a][0] - edgeColors[b][0],
+          edgeColors[a][1] - edgeColors[b][1],
+          edgeColors[a][2] - edgeColors[b][2],
+        );
+        if (dist > span) span = dist;
+      }
     }
+    return { span, minLum, maxChroma };
+  };
+
+  const rectSummary = summarizeEdges(rectEdges);
+  const outerRectIsFlatWhite =
+    rectSummary.minLum >= 220 && rectSummary.maxChroma < 16 && rectSummary.span < 22;
+
+  // For elliptical/cloud/spiky speech balloons whose bbox wraps the outer outline,
+  // the 4 straight rectangle sides fall OUTSIDE the oval (onto dark gutters or painted art).
+  // Sample the 4 inner quadrant arcs inside the balloon geometry instead.
+  let activeEdges = rectEdges;
+  if (shape !== 'rectangle' && shape !== 'caption') {
+    const qScale = shape === 'spiky' ? 0.66 : 0.8;
+    const quadrantArcs: Array<[number, number]> = [
+      [-Math.PI / 2 - 0.55, -Math.PI / 2 + 0.55], // top
+      [Math.PI / 2 - 0.55, Math.PI / 2 + 0.55], // bottom
+      [Math.PI - 0.55, Math.PI + 0.55], // left
+      [-0.55, 0.55], // right
+    ];
+    activeEdges = quadrantArcs.map(([a0, a1]) => {
+      const pts: Array<[number, number]> = [];
+      for (let i = 0; i < 9; i += 1) {
+        const angle = a0 + (i / 8) * (a1 - a0);
+        pts.push([cx + Math.cos(angle) * rx * qScale, cy + Math.sin(angle) * ry * qScale]);
+      }
+      return sampleEdgeMean(pts);
+    });
   }
+
+  const activeSummary = summarizeEdges(activeEdges);
+  const edgeGradientSpan = activeSummary.span;
+  const minEdgeLuminance = activeSummary.minLum;
+  const maxEdgeChroma = activeSummary.maxChroma;
 
   let deltaSum = 0;
   let deltaCount = 0;
@@ -252,6 +290,7 @@ function analyzeBalloonRing(
     edgeGradientSpan,
     minEdgeLuminance,
     maxEdgeChroma,
+    outerRectIsFlatWhite,
     chromaticity,
     cleanSamplePoints,
   };
@@ -944,9 +983,9 @@ export function classifyBalloonForCleaning(
 
   const hasClosedWhiteBalloon =
     stats.medianLuminance >= 232 &&
-    stats.minEdgeLuminance >= 220 &&
-    stats.maxEdgeChroma < 16 &&
-    stats.chromaticity < 15 &&
+    stats.minEdgeLuminance >= 218 &&
+    stats.maxEdgeChroma < 14 &&
+    stats.chromaticity < 12 &&
     stats.luminanceVariance < 240 &&
     stats.edgeGradientSpan < 22;
 
@@ -957,7 +996,12 @@ export function classifyBalloonForCleaning(
       stats.dominantRgb,
       { shape: bubble.shape },
     );
-    return { kind: 'white-balloon', stats, floodFill };
+    // If bounded flood-fill stayed enclosed inside a real border, it's guaranteed to be a flat balloon.
+    // If it escaped (e.g. merged balloon neck vs open white mist), only allow feathered fallback when the
+    // outer rectangular edges themselves are flat white (never over dark/colored panel artwork).
+    if ((floodFill.ok && !floodFill.escaped) || stats.outerRectIsFlatWhite) {
+      return { kind: 'white-balloon', stats, floodFill };
+    }
   }
 
   // Flat gray speech/thought balloons (strictly neutral, ultra-low variance, NO gradient)

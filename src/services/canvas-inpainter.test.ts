@@ -229,4 +229,31 @@ describe('bounded balloon flood-fill & gray/art classification', () => {
     const clsBlue = classifyBalloonForCleaning(blueArt, bubbleOverBlue);
     expect(clsBlue.kind).toBe('complex-art');
   });
+
+  it('classifies a round white balloon over split black gutter + blue sky as white-balloon when bbox hugs its outer outline (LEADER case)', () => {
+    const buf = createBuffer(260, 260, [65, 92, 140]);
+    // Top black panel gutter (y < 95)
+    for (let y = 0; y < 95; y += 1) {
+      for (let x = 0; x < 260; x += 1) setPixel(buf, x, y, [0, 0, 0]);
+    }
+    // Round white balloon (rgb 245,247,247) straddling the black gutter and blue sky
+    drawFilledEllipse(buf, 130, 130, 82, 80, [245, 247, 247], [10, 10, 10], 3);
+    drawHollowLetterO(buf, 120, 120, 20, 3, [15, 15, 15]);
+
+    // Auto-detector style bbox hugging the full outer outline (corners lie on pure black + blue sky!)
+    const leaderBox = makeBubble('leader-case', 45, 47, 170, 166, 'dialogue');
+    const cls = classifyBalloonForCleaning(buf, leaderBox);
+
+    expect(cls.kind).toBe('white-balloon');
+    expect(cls.floodFill?.ok).toBe(true);
+    expect(cls.floodFill?.escaped).toBe(false);
+    expect(cls.stats.dominantRgb).toEqual([245, 247, 247]);
+
+    applyBalloonFloodFillToImageData(buf, cls.floodFill!, cls.stats.dominantRgb);
+    // Letter erased with exact balloon color, black outline & outer gutter/sky untouched
+    expect(getRgb(buf, 121, 121)).toEqual([245, 247, 247]);
+    expect(getRgb(buf, 130, 48)).toEqual([10, 10, 10]);
+    expect(getRgb(buf, 50, 52)).toEqual([0, 0, 0]);
+    expect(getRgb(buf, 50, 208)).toEqual([65, 92, 140]);
+  });
 });
