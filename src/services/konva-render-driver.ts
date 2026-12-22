@@ -1,4 +1,5 @@
 import Konva from 'konva';
+import { sampleBalloonFillColorFromImage } from './canvas-inpainter';
 import { computeKonvaTextBoxGeometry } from './text-box-geometry';
 import type {
   CanvasToolMode,
@@ -764,19 +765,23 @@ export class KonvaRenderDriver implements IRenderDriver {
       });
 
       if (paintFallbackCleanFill) {
-        const fillColor = bubble.cleanFillColor ?? '#fbfbfb';
+        const fillColor =
+          bubble.cleanFillColor ??
+          (this.lastBaseImage
+            ? sampleBalloonFillColorFromImage(this.lastBaseImage, bubble.bbox, bubble.shape)
+            : '#fbfbfb');
         if (bubble.shape === 'rectangle' || bubble.shape === 'caption') {
           textGroup.add(
             new Konva.Rect({
-              x: width * 0.04,
-              y: height * 0.04,
-              width: width * 0.92,
-              height: height * 0.92,
+              x: width * 0.03,
+              y: height * 0.03,
+              width: width * 0.94,
+              height: height * 0.94,
               fill: fillColor,
             }),
           );
         } else {
-          const factor = bubble.shape === 'spiky' ? 0.36 : 0.42;
+          const factor = bubble.shape === 'spiky' ? 0.38 : 0.46;
           textGroup.add(
             new Konva.Ellipse({
               x: width / 2,

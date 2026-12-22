@@ -1,5 +1,24 @@
 import type { BoundingBox, MangaBubble } from '../core/types/project-profile';
 
+export interface ImageDataLike {
+  width: number;
+  height: number;
+  data: Uint8ClampedArray;
+}
+
+export interface BalloonFloodFillResult {
+  ok: boolean;
+  escaped: boolean;
+  roiX: number;
+  roiY: number;
+  roiW: number;
+  roiH: number;
+  /** 1 = inside real balloon interior (background + enclosed text strokes + letter holes), 0 = outside/outline */
+  fillMask: Uint8Array;
+  filledPixels: number;
+  boundaryHits: number;
+}
+
 interface RingStats {
   dominantRgb: [number, number, number];
   medianLuminance: number;
@@ -31,7 +50,7 @@ function rgbLuminance(r: number, g: number, b: number): number {
  *  - Painted / dark / gradient webtoon artwork (floating text without a traditional white balloon)
  */
 function analyzeBalloonRing(
-  imageData: ImageData,
+  imageData: ImageDataLike,
   bbox: BoundingBox,
   shape: MangaBubble['shape'],
 ): RingStats {
@@ -205,16 +224,29 @@ function analyzeBalloonRing(
     .filter((c) => Math.abs(c.lum - medLum) < 55)
     .map((c) => ({ x: c.x, y: c.y }));
 
-  const dominantRgb: [number, number, number] =
-    medLum > 236 && variance < 180
-      ? [252, 252, 252]
-      : medLum < 22 && variance < 180
-        ? [12, 12, 14]
-        : [medR, medG, medB];
+  // Preserve the exact sampled balloon background color (never artificially whiten gray balloons).
+  // Filter out dark text/border outlier samples if any landed on the sampling ring by taking
+  // the median of samples within the upper background cluster.
+  const sortedLums = [...lumVals].sort((a, b) => a - b);
+  const p75Lum = sortedLums[Math.floor(sortedLums.length * 0.75)];
+  const bgR: number[] = [];
+  const bgG: number[] = [];
+  const bgB: number[] = [];
+  for (let i = 0; i < lumVals.length; i += 1) {
+    if (lumVals[i] >= p75Lum - 28) {
+      bgR.push(rVals[i]);
+      bgG.push(gVals[i]);
+      bgB.push(bVals[i]);
+    }
+  }
+  const exactR = bgR.length >= 6 ? median(bgR) : medR;
+  const exactG = bgG.length >= 6 ? median(bgG) : medG;
+  const exactB = bgB.length >= 6 ? median(bgB) : medB;
+  const dominantRgb: [number, number, number] = [exactR, exactG, exactB];
 
   return {
     dominantRgb,
-    medianLuminance: medLum,
+    medianLuminance: rgbLuminance(exactR, exactG, exactB),
     luminanceVariance: variance,
     highFrequencyScore,
     edgeGradientSpan,
@@ -223,6 +255,325 @@ function analyzeBalloonRing(
     chromaticity,
     cleanSamplePoints,
   };
+}
+
+/**
+ * Computes a bounded interior flood fill starting from background pixels inside `bbox`.
+ *  - Expands outward up to `maxExpandPx` until it hits the real dark balloon outline.
+ *  - Fills ALL enclosed text strokes AND enclosed counter-holes inside letters (`O`, `A`, `B`, `D`, `P`, `R`)
+ *    via exterior BFS while keeping the black balloon outline untouched.
+ *  - Detects color escape (open border, merged neighbor neck, or soft illustrated art without an outline)
+ *    so callers can safely abort and fall back.
+ */
+export function computeBoundedBalloonFloodFill(
+  imageData: ImageDataLike,
+  bbox: BoundingBox,
+  dominantRgb: [number, number, number],
+  options?: {
+    shape?: MangaBubble['shape'];
+    maxExpandPx?: number;
+    colorTolerance?: number;
+  },
+): BalloonFloodFillResult {
+  const { width: imgW, height: imgH, data } = imageData;
+  const [bgR, bgG, bgB] = dominantRgb;
+  const bgLum = rgbLuminance(bgR, bgG, bgB);
+  const bgTol = options?.colorTolerance ?? 42; // Manhattan RGB tolerance (~14/ch for JPEG artifacts)
+  const minAllowedLum = Math.max(70, bgLum - 38);
+  const shape = options?.shape ?? 'ellipse';
+
+  // Generous yet strictly bounded search margin around `bbox` so tight text boxes
+  // still reach the real balloon outline without ever flooding an open page.
+  const defaultExpand = clamp(Math.round(Math.max(bbox.width, bbox.height) * 0.42), 24, 68);
+  const maxExpand = options?.maxExpandPx ?? defaultExpand;
+
+  const roiX = clamp(Math.floor(bbox.x - maxExpand), 0, Math.max(0, imgW - 1));
+  const roiY = clamp(Math.floor(bbox.y - maxExpand), 0, Math.max(0, imgH - 1));
+  const roiRight = clamp(Math.ceil(bbox.x + bbox.width + maxExpand), 1, imgW);
+  const roiBottom = clamp(Math.ceil(bbox.y + bbox.height + maxExpand), 1, imgH);
+  const roiW = Math.max(1, roiRight - roiX);
+  const roiH = Math.max(1, roiBottom - roiY);
+  const totalPx = roiW * roiH;
+
+  const bgMask = new Uint8Array(totalPx);
+  const queue = new Int32Array(totalPx);
+  let qHead = 0;
+  let qTail = 0;
+
+  const matchesBgAt = (lx: number, ly: number): boolean => {
+    const off = ((roiY + ly) * imgW + (roiX + lx)) * 4;
+    const r = data[off];
+    const g = data[off + 1];
+    const b = data[off + 2];
+    const dist = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB);
+    if (dist > bgTol) return false;
+    return rgbLuminance(r, g, b) >= minAllowedLum;
+  };
+
+  // Seed BFS strictly inside the inner core of the balloon geometry so rectangular bbox
+  // corners NEVER accidentally seed an adjacent overlapping balloon or outer white gutter.
+  const cxLocal = bbox.x + bbox.width / 2 - roiX;
+  const cyLocal = bbox.y + bbox.height / 2 - roiY;
+  const rxSeed = Math.max(4, (bbox.width / 2) * 0.78);
+  const rySeed = Math.max(4, (bbox.height / 2) * 0.78);
+  const isRectSeed = shape === 'rectangle' || shape === 'caption';
+
+  const seedMinX = clamp(Math.floor(cxLocal - rxSeed), 0, roiW - 1);
+  const seedMaxX = clamp(Math.ceil(cxLocal + rxSeed), 0, roiW - 1);
+  const seedMinY = clamp(Math.floor(cyLocal - rySeed), 0, roiH - 1);
+  const seedMaxY = clamp(Math.ceil(cyLocal + rySeed), 0, roiH - 1);
+
+  for (let ly = seedMinY; ly <= seedMaxY; ly += 1) {
+    const rowOff = ly * roiW;
+    const ny = (ly - cyLocal) / rySeed;
+    for (let lx = seedMinX; lx <= seedMaxX; lx += 1) {
+      if (!isRectSeed) {
+        const nx = (lx - cxLocal) / rxSeed;
+        if (nx * nx + ny * ny > 1.0) continue;
+      }
+      if (matchesBgAt(lx, ly)) {
+        const idx = rowOff + lx;
+        bgMask[idx] = 1;
+        queue[qTail++] = idx;
+      }
+    }
+  }
+
+  if (qTail < 12) {
+    return {
+      ok: false,
+      escaped: true,
+      roiX,
+      roiY,
+      roiW,
+      roiH,
+      fillMask: new Uint8Array(0),
+      filledPixels: 0,
+      boundaryHits: 0,
+    };
+  }
+
+  // 4-connected BFS outward until dark outline or ROI expansion limit
+  let boundaryHits = 0;
+  while (qHead < qTail) {
+    const idx = queue[qHead++];
+    const lx = idx % roiW;
+    const ly = (idx - lx) / roiW;
+
+    const hitsLeft = lx === 0 && roiX > 0;
+    const hitsRight = lx === roiW - 1 && roiRight < imgW;
+    const hitsTop = ly === 0 && roiY > 0;
+    const hitsBottom = ly === roiH - 1 && roiBottom < imgH;
+    if (hitsLeft || hitsRight || hitsTop || hitsBottom) {
+      boundaryHits += 1;
+    }
+
+    if (lx > 0) {
+      const nIdx = idx - 1;
+      if (!bgMask[nIdx] && matchesBgAt(lx - 1, ly)) {
+        bgMask[nIdx] = 1;
+        queue[qTail++] = nIdx;
+      }
+    }
+    if (lx + 1 < roiW) {
+      const nIdx = idx + 1;
+      if (!bgMask[nIdx] && matchesBgAt(lx + 1, ly)) {
+        bgMask[nIdx] = 1;
+        queue[qTail++] = nIdx;
+      }
+    }
+    if (ly > 0) {
+      const nIdx = idx - roiW;
+      if (!bgMask[nIdx] && matchesBgAt(lx, ly - 1)) {
+        bgMask[nIdx] = 1;
+        queue[qTail++] = nIdx;
+      }
+    }
+    if (ly + 1 < roiH) {
+      const nIdx = idx + roiW;
+      if (!bgMask[nIdx] && matchesBgAt(lx, ly + 1)) {
+        bgMask[nIdx] = 1;
+        queue[qTail++] = nIdx;
+      }
+    }
+  }
+
+  // If background leaked out to the expansion limit (broken outline, open neighbor neck, or soft art), abort safely
+  const escapeLimit = Math.max(6, Math.round((roiW + roiH) * 0.03));
+  if (boundaryHits > escapeLimit) {
+    return {
+      ok: false,
+      escaped: true,
+      roiX,
+      roiY,
+      roiW,
+      roiH,
+      fillMask: new Uint8Array(0),
+      filledPixels: 0,
+      boundaryHits,
+    };
+  }
+
+  // Step 2: Exterior BFS on non-background pixels starting from ROI perimeter.
+  // Any pixel NOT reached from outside is strictly enclosed inside the balloon
+  // (balloon background + all enclosed text strokes + all letter counter-holes like O, A, B, D).
+  const outside = new Uint8Array(totalPx);
+  let outHead = 0;
+  let outTail = 0;
+
+  const trySeedOutside = (idx: number) => {
+    if (!bgMask[idx] && !outside[idx]) {
+      outside[idx] = 1;
+      queue[outTail++] = idx;
+    }
+  };
+
+  for (let lx = 0; lx < roiW; lx += 1) {
+    trySeedOutside(lx);
+    trySeedOutside((roiH - 1) * roiW + lx);
+  }
+  for (let ly = 1; ly < roiH - 1; ly += 1) {
+    trySeedOutside(ly * roiW);
+    trySeedOutside(ly * roiW + (roiW - 1));
+  }
+
+  while (outHead < outTail) {
+    const idx = queue[outHead++];
+    const lx = idx % roiW;
+    const ly = (idx - lx) / roiW;
+
+    if (lx > 0) trySeedOutside(idx - 1);
+    if (lx + 1 < roiW) trySeedOutside(idx + 1);
+    if (ly > 0) trySeedOutside(idx - roiW);
+    if (ly + 1 < roiH) trySeedOutside(idx + roiW);
+  }
+
+  const fillMask = new Uint8Array(totalPx);
+  let filledPixels = 0;
+  for (let i = 0; i < totalPx; i += 1) {
+    if (!outside[i]) {
+      fillMask[i] = 1;
+      filledPixels += 1;
+    }
+  }
+
+  // Sanity guard: fill must cover a meaningful area (not a tiny degenerate pocket)
+  const minExpectedPixels = Math.max(24, Math.round(bbox.width * bbox.height * 0.18));
+  if (filledPixels < minExpectedPixels) {
+    return {
+      ok: false,
+      escaped: false,
+      roiX,
+      roiY,
+      roiW,
+      roiH,
+      fillMask: new Uint8Array(0),
+      filledPixels,
+      boundaryHits,
+    };
+  }
+
+  return {
+    ok: true,
+    escaped: false,
+    roiX,
+    roiY,
+    roiW,
+    roiH,
+    fillMask,
+    filledPixels,
+    boundaryHits,
+  };
+}
+
+/**
+ * Applies a bounded flood-fill mask directly to a pixel buffer (`ImageDataLike`) using exact RGB.
+ * Returns true if applied cleanly; false if caller should fall back to feathered geometry fill.
+ */
+export function applyBalloonFloodFillToImageData(
+  target: ImageDataLike,
+  flood: BalloonFloodFillResult,
+  rgb: [number, number, number],
+): boolean {
+  if (!flood.ok || flood.escaped || flood.filledPixels === 0) return false;
+  const [r, g, b] = rgb;
+  const { width: imgW, data } = target;
+  const { roiX, roiY, roiW, roiH, fillMask } = flood;
+
+  for (let ly = 0; ly < roiH; ly += 1) {
+    const maskRow = ly * roiW;
+    const imgRow = (roiY + ly) * imgW + roiX;
+    for (let lx = 0; lx < roiW; lx += 1) {
+      if (fillMask[maskRow + lx]) {
+        const off = (imgRow + lx) * 4;
+        data[off] = r;
+        data[off + 1] = g;
+        data[off + 2] = b;
+        data[off + 3] = 255;
+      }
+    }
+  }
+  return true;
+}
+
+function paintBoundedFloodFillOnCanvas(
+  targetCtx: CanvasRenderingContext2D,
+  flood: BalloonFloodFillResult,
+  rgb: [number, number, number],
+): boolean {
+  if (!flood.ok || flood.escaped || flood.filledPixels === 0) return false;
+  const { roiX, roiY, roiW, roiH, fillMask } = flood;
+  const patch = targetCtx.getImageData(roiX, roiY, roiW, roiH);
+  const [r, g, b] = rgb;
+  const data = patch.data;
+  for (let i = 0; i < fillMask.length; i += 1) {
+    if (fillMask[i]) {
+      const off = i * 4;
+      data[off] = r;
+      data[off + 1] = g;
+      data[off + 2] = b;
+      data[off + 3] = 255;
+    }
+  }
+  targetCtx.putImageData(patch, roiX, roiY);
+  return true;
+}
+
+/**
+ * Samples the true background fill CSS color (`rgb(r,g,b)`) for a speech balloon directly
+ * from the base image so live previews before Inpaint match gray/tinted balloons accurately.
+ */
+export function sampleBalloonFillColorFromImage(
+  image: HTMLImageElement,
+  bbox: BoundingBox,
+  shape: MangaBubble['shape'],
+): string {
+  const imgW = image.naturalWidth || image.width;
+  const imgH = image.naturalHeight || image.height;
+  if (!imgW || !imgH) return '#fbfbfb';
+
+  const pad = 6;
+  const sx = clamp(Math.floor(bbox.x - pad), 0, Math.max(0, imgW - 1));
+  const sy = clamp(Math.floor(bbox.y - pad), 0, Math.max(0, imgH - 1));
+  const sw = clamp(Math.ceil(bbox.width + pad * 2), 4, imgW - sx);
+  const sh = clamp(Math.ceil(bbox.height + pad * 2), 4, imgH - sy);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = sw;
+  canvas.height = sh;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return '#fbfbfb';
+  ctx.drawImage(image, sx, sy, sw, sh, 0, 0, sw, sh);
+  const imgData = ctx.getImageData(0, 0, sw, sh);
+  const localBox: BoundingBox = {
+    x: bbox.x - sx,
+    y: bbox.y - sy,
+    width: bbox.width,
+    height: bbox.height,
+    rotation: bbox.rotation,
+  };
+  const stats = analyzeBalloonRing(imgData, localBox, shape);
+  return `rgb(${stats.dominantRgb[0]}, ${stats.dominantRgb[1]}, ${stats.dominantRgb[2]})`;
 }
 
 /**
@@ -563,15 +914,22 @@ export type BalloonCleaningKind = 'explicit-fill' | 'white-balloon' | 'screenton
 export interface BalloonClassification {
   kind: BalloonCleaningKind;
   stats: RingStats;
+  /** Precomputed bounded interior flood fill when a closed flat balloon border is detected */
+  floodFill?: BalloonFloodFillResult;
 }
 
 /**
  * Classifies a single bubble's background so the hybrid cleaner can decide whether
- * an instant feathered white fill (<1 ms) suffices or if AI inpainting (MI-GAN / LaMa)
+ * a fast flat-balloon clean (<1 ms) suffices or if AI inpainting (LaMa / AOT)
  * should reconstruct painted/gradient/screentone/SFX regions.
+ *
+ * Strict protection against soft illustrated art:
+ *  - Flat gray balloons (luminance 115..231) are ONLY classified as solid balloons when they are
+ *    strictly achromatic, ultra-flat, AND enclosed by a real border (bounded flood fill does NOT escape).
+ *    Soft gray/painted artwork without a closed outline always escapes and stays `complex-art`.
  */
 export function classifyBalloonForCleaning(
-  imageData: ImageData,
+  imageData: ImageDataLike,
   bubble: MangaBubble,
 ): BalloonClassification {
   const stats = analyzeBalloonRing(imageData, bubble.bbox, bubble.shape);
@@ -593,7 +951,37 @@ export function classifyBalloonForCleaning(
     stats.edgeGradientSpan < 22;
 
   if (hasClosedWhiteBalloon) {
-    return { kind: 'white-balloon', stats };
+    const floodFill = computeBoundedBalloonFloodFill(
+      imageData,
+      bubble.bbox,
+      stats.dominantRgb,
+      { shape: bubble.shape },
+    );
+    return { kind: 'white-balloon', stats, floodFill };
+  }
+
+  // Flat gray speech/thought balloons (strictly neutral, ultra-low variance, NO gradient)
+  // MUST also prove they are enclosed by a real border (non-escaping flood fill) so soft art is NEVER misclassified.
+  const isFlatGrayCandidate =
+    stats.medianLuminance >= 115 &&
+    stats.medianLuminance < 232 &&
+    stats.minEdgeLuminance >= 95 &&
+    stats.maxEdgeChroma < 10 &&
+    stats.chromaticity < 8 &&
+    stats.luminanceVariance < 120 &&
+    stats.edgeGradientSpan < 12 &&
+    stats.highFrequencyScore < 10;
+
+  if (isFlatGrayCandidate) {
+    const floodFill = computeBoundedBalloonFloodFill(
+      imageData,
+      bubble.bbox,
+      stats.dominantRgb,
+      { shape: bubble.shape },
+    );
+    if (floodFill.ok && !floodFill.escaped) {
+      return { kind: 'white-balloon', stats, floodFill };
+    }
   }
 
   const isBwScreentone =
@@ -635,6 +1023,15 @@ export function cleanSingleBubbleOnCanvas(
   }
 
   if (classification.kind === 'white-balloon') {
+    const flood =
+      classification.floodFill ??
+      computeBoundedBalloonFloodFill(imageData, bubble.bbox, classification.stats.dominantRgb, {
+        shape: bubble.shape,
+      });
+    if (paintBoundedFloodFillOnCanvas(outputCtx, flood, classification.stats.dominantRgb)) {
+      return 'white-balloon';
+    }
+    // Safe fallback if the balloon outline is open/broken or merges into a neighbor without a dividing line
     paintFeatheredSolidFill(
       outputCtx,
       bubble.bbox,
