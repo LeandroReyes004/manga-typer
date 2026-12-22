@@ -567,20 +567,43 @@ export function InspectorPanel({
               </label>
 
               {/* Source OCR text */}
-              <label className="block space-y-1">
-                <span className="text-[11px] font-medium text-zinc-500">
-                  Texto Original (OCR)
-                </span>
-                <textarea
-                  rows={2}
-                  value={bubble.sourceText}
-                  onChange={(e) =>
-                    onUpdateBubble(bubble.id, { sourceText: e.target.value })
-                  }
-                  placeholder="Texto detectado por OCR..."
-                  className="w-full resize-none rounded-md border border-zinc-800/70 bg-zinc-900/50 p-2 text-xs text-zinc-400 outline-none focus:border-zinc-700"
-                />
-              </label>
+              <div className="space-y-1.5">
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-medium text-zinc-500">
+                    Texto Original (OCR)
+                  </span>
+                  <textarea
+                    rows={2}
+                    value={bubble.sourceText}
+                    onChange={(e) =>
+                      onUpdateBubble(bubble.id, { sourceText: e.target.value })
+                    }
+                    placeholder="Texto detectado por OCR..."
+                    className="w-full resize-none rounded-md border border-zinc-800/70 bg-zinc-900/50 p-2 text-xs text-zinc-400 outline-none focus:border-zinc-700"
+                  />
+                </label>
+
+                {bubble.rawOcrText && bubble.rawOcrText.trim() !== bubble.sourceText.trim() && (
+                  <div className="rounded-md border border-zinc-800/80 bg-zinc-950/80 px-2 py-1.5 text-[10px]">
+                    <div className="flex items-center justify-between gap-2 text-zinc-500">
+                      <span>OCR bruto (antes de corrección):</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateBubble(bubble.id, {
+                            sourceText: bubble.rawOcrText ?? bubble.sourceText,
+                            rawOcrText: undefined,
+                          })
+                        }
+                        className="text-indigo-400 hover:text-indigo-300"
+                      >
+                        Restaurar
+                      </button>
+                    </div>
+                    <p className="mt-0.5 font-mono text-zinc-400">{bubble.rawOcrText}</p>
+                  </div>
+                )}
+              </div>
 
               {/* Style overrides */}
               <div className="space-y-3 border-t border-zinc-800 pt-3">

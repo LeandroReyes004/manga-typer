@@ -140,6 +140,8 @@ export interface GeminiTextInputItem {
 
 export interface GeminiTranslatedItem {
   id: string;
+  /** Contextually cleaned source text (fixes obvious OCR glitches like R/K, I/L, T/1 without altering proper nouns) */
+  correctedSourceText?: string;
   translatedText: string;
   role: TextRole;
 }
@@ -266,11 +268,12 @@ export function buildGeminiTextRequestBody(options: Omit<GeminiTranslateOptions,
     `Idioma destino obligatorio: ${describeTargetLanguage(targetLang)}.\n` +
     'Reglas estrictas:\n' +
     '1. Recibirás texto extraído por OCR local (puede contener pequeños errores de lectura; corrígelos por contexto narrativo).\n' +
-    '2. Traduce de forma natural, expresiva y concisa para caber en globos de cómic.\n' +
-    '3. Asigna automáticamente el rol tipográfico exacto a cada globo según texto y forma (`shape`): ' +
+    '2. Devuelve `correctedSourceText` en el MISMO idioma origen corrigiendo únicamente errores evidentes de OCR (letras confundidas como R/K, I/L, T/1 o palabras pegadas). NO cambies nombres propios, NO inventes texto y si la lectura original ya es correcta devuélvela igual.\n' +
+    '3. Traduce de forma natural, expresiva y concisa en `translatedText` para caber en globos de cómic.\n' +
+    '4. Asigna automáticamente el rol tipográfico exacto a cada globo según texto y forma (`shape`): ' +
     'dialogue, shout, whisper, thought, narration, floating (texto flotante sin globo sobre arte) o sfx.\n' +
-    '4. Respeta estrictamente el glosario de nombres y técnicas.\n' +
-    '5. Conserva exactamente el mismo `id` recibido en cada objeto.' +
+    '5. Respeta estrictamente el glosario de nombres y técnicas.\n' +
+    '6. Conserva exactamente el mismo `id` recibido en cada objeto.' +
     buildGlossaryInstruction(options.glossary);
 
   return {
@@ -304,13 +307,14 @@ export function buildGeminiTextRequestBody(options: Omit<GeminiTranslateOptions,
           type: 'OBJECT',
           properties: {
             id: { type: 'STRING' },
+            correctedSourceText: { type: 'STRING' },
             translatedText: { type: 'STRING' },
             role: {
               type: 'STRING',
               enum: ['dialogue', 'shout', 'whisper', 'thought', 'narration', 'floating', 'sfx'],
             },
           },
-          required: ['id', 'translatedText', 'role'],
+          required: ['id', 'correctedSourceText', 'translatedText', 'role'],
         },
       },
     },
@@ -385,8 +389,13 @@ export async function translateWithGeminiTextApi(
     const validRole: TextRole = (TEXT_ROLES as readonly string[]).includes(roleStr)
       ? (roleStr as TextRole)
       : 'dialogue';
+    const correctedSourceText =
+      typeof rec.correctedSourceText === 'string' && rec.correctedSourceText.trim().length > 0
+        ? rec.correctedSourceText.trim()
+        : undefined;
     results.push({
       id: rec.id,
+      ...(correctedSourceText !== undefined ? { correctedSourceText } : {}),
       translatedText: rec.translatedText.trim(),
       role: validRole,
     });

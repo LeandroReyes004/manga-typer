@@ -93,33 +93,32 @@ describe('gemini-3.5-flash-lite generateContent migration', () => {
 
     const expectedResponse = denseItems.map((item, idx) => ({
       id: item.id,
+      correctedSourceText: item.rawText,
       translatedText: `Línea traducida #${idx + 1} lista para maquetar en el globo.`,
       role: idx % 5 === 0 ? 'narration' : 'dialogue',
     }));
 
     let capturedUrl = '';
     let capturedBody: Record<string, unknown> = {};
-
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        capturedUrl = String(input);
-        capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
-        return new Response(
-          JSON.stringify({
-            candidates: [
-              {
-                finishReason: 'STOP',
-                content: {
-                  parts: [{ text: JSON.stringify(expectedResponse) }],
-                },
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      capturedUrl = String(input);
+      capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: {
+                parts: [{ text: JSON.stringify(expectedResponse) }],
               },
-            ],
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
-      }),
-    );
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    vi.stubGlobal('fetch', fetchMock);
 
     const translated = await translateWithGeminiTextApi({
       apiKey: 'dummy-test-key',
@@ -130,6 +129,8 @@ describe('gemini-3.5-flash-lite generateContent migration', () => {
       targetLang: 'es-neutral',
     });
 
+    // Sends ALL 35 bubbles in ONE single HTTP call
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(capturedUrl).toContain('models/gemini-3.5-flash-lite:generateContent');
     const genCfg = capturedBody.generationConfig as Record<string, unknown>;
     expect(genCfg.maxOutputTokens).toBe(8192);
@@ -137,9 +138,61 @@ describe('gemini-3.5-flash-lite generateContent migration', () => {
     expect(translated).toHaveLength(35);
     expect(translated[0]).toEqual({
       id: 'bubble-1',
+      correctedSourceText: denseItems[0].rawText,
       translatedText: 'Línea traducida #1 lista para maquetar en el globo.',
       role: 'narration',
     });
     expect(translated[34].id).toBe('bubble-35');
+  });
+
+  it('returns correctedSourceText in the same translation call without extra requests', async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify([
+                      {
+                        id: 'b1',
+                        correctedSourceText: 'THE ONE WHO CARRIED OUT THE ORDER WAS YOU, KNIGHT EUDITH.',
+                        translatedText: 'Quien ejecutó la orden fuiste tú, caballero Eudith.',
+                        role: 'dialogue',
+                      },
+                    ]),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const out = await translateWithGeminiTextApi({
+      apiKey: 'dummy-test-key',
+      items: [
+        {
+          id: 'b1',
+          rawText: 'THE ONE WHO CARRIED OUT THE OKDEK WAS YOU, KNIGHT EUDITH.',
+          shape: 'ellipse',
+        },
+      ],
+      glossary: { Eudith: 'Eudith' },
+      seriesTitle: 'Test',
+      sourceLang: 'en',
+      targetLang: 'es-neutral',
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(out[0].correctedSourceText).toBe(
+      'THE ONE WHO CARRIED OUT THE ORDER WAS YOU, KNIGHT EUDITH.',
+    );
+    expect(out[0].translatedText).toBe('Quien ejecutó la orden fuiste tú, caballero Eudith.');
   });
 });

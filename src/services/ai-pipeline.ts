@@ -188,6 +188,7 @@ export interface DetectedBubbleRegion {
 }
 
 export interface TranslatedBubbleResult {
+  correctedSourceText?: string;
   translatedText: string;
   role?: TextRole;
 }
@@ -703,6 +704,19 @@ export class UnifiedCloudTranslationProvider implements ITranslationProvider {
     profile: ProjectProfile,
     onProgress?: (event: PipelineProgressEvent) => void,
   ): Promise<Record<string, TranslatedBubbleResult>> {
+    // Send ALL visible, non-empty bubbles of the page in ONE single API request
+    const activeItems = bubbles
+      .filter((b) => b.visible !== false && (b.sourceText || b.translatedText).trim().length > 0)
+      .map((b) => ({
+        id: b.id,
+        rawText: (b.sourceText || b.translatedText).trim(),
+        shape: b.shape,
+      }));
+
+    if (activeItems.length === 0) {
+      return {};
+    }
+
     const translatedList = await translateWithUnifiedCloudApi({
       provider: this.config.cloudProvider,
       geminiApiKey: this.config.geminiApiKey,
@@ -713,11 +727,7 @@ export class UnifiedCloudTranslationProvider implements ITranslationProvider {
       sourceLang: this.config.sourceLang,
       targetLang: this.config.targetLang,
       glossary: profile.glossary,
-      items: bubbles.map((b) => ({
-        id: b.id,
-        rawText: b.sourceText || b.translatedText,
-        shape: b.shape,
-      })),
+      items: activeItems,
       onFallback: (msg) =>
         onProgress?.({ stage: 'translate', message: msg, percent: 88 }),
     });
@@ -725,6 +735,7 @@ export class UnifiedCloudTranslationProvider implements ITranslationProvider {
     const out: Record<string, TranslatedBubbleResult> = {};
     for (const item of translatedList) {
       out[item.id] = {
+        correctedSourceText: item.correctedSourceText,
         translatedText: item.translatedText,
         role: item.role,
       };
@@ -1278,8 +1289,19 @@ export class AIPipelineOrchestrator {
     return bubbles.map((bubble) => {
       const res = translatedMap[bubble.id];
       if (!res) return bubble;
+      const cleanedSource = res.correctedSourceText?.trim();
+      const sourceChanged =
+        Boolean(cleanedSource) &&
+        bubble.sourceText.trim().length > 0 &&
+        cleanedSource !== bubble.sourceText.trim();
       return {
         ...bubble,
+        ...(sourceChanged
+          ? {
+              rawOcrText: bubble.rawOcrText ?? bubble.sourceText,
+              sourceText: cleanedSource!,
+            }
+          : {}),
         translatedText: res.translatedText || bubble.translatedText,
         role: res.role ?? bubble.role,
       };

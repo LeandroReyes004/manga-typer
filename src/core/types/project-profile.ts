@@ -116,8 +116,16 @@ export interface MangaBubble {
   shape: BubbleShape;
   role: TextRole;
   sourceText: string;
+  /** Original untouched local OCR text preserved when Gemini contextually corrects `sourceText` */
+  rawOcrText?: string;
   translatedText: string;
   confidence?: number;
+  /** Pure local OCR recognition confidence (0..1), separate from detector box score */
+  ocrConfidence?: number;
+  /** Review status for local OCR quality; short uncertain SFX are skipped from auto-clean until approved */
+  ocrStatus?: 'ok' | 'uncertain' | 'approved';
+  /** Short human-readable reason why local OCR flagged this bubble as uncertain */
+  ocrUncertainReason?: string;
   styleOverride?: Partial<Omit<RoleStyleRule, 'role' | 'label' | 'font'>> & {
     font?: Partial<FontSourcePreference>;
   };
