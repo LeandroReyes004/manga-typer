@@ -41,12 +41,20 @@ export class CanvasTextMeasurer implements ITextMeasurer {
       return { width: text.length * fontSize * 0.56, ascent: fontSize * 0.8, descent: fontSize * 0.2 };
     }
 
-    ctx.font = `${fontStyle} ${fontWeight} ${fontSize}px "${fontFamily}", sans-serif`;
+    const cssWeight = fontWeight >= 600 ? 'bold' : 'normal';
+    ctx.font = `${fontStyle} ${cssWeight} ${fontSize}px "${fontFamily}", sans-serif`;
     const metrics = ctx.measureText(text);
-    const tracking = Math.max(0, text.length - 1) * letterSpacing;
+    // Match Konva.Text._getTextWidth(), which adds `letterSpacing * text.length`
+    const tracking = Math.max(0, text.length) * letterSpacing;
+    // Account for actual glyph overhang (italic / bold right-bearing) so Konva never wraps the final character
+    const glyphSpan =
+      typeof metrics.actualBoundingBoxLeft === 'number' &&
+      typeof metrics.actualBoundingBoxRight === 'number'
+        ? Math.max(metrics.width, Math.abs(metrics.actualBoundingBoxLeft) + metrics.actualBoundingBoxRight)
+        : metrics.width;
 
     const snapshot: TextMetricsSnapshot = {
-      width: metrics.width + tracking,
+      width: glyphSpan + tracking,
       ascent: metrics.actualBoundingBoxAscent || fontSize * 0.8,
       descent: metrics.actualBoundingBoxDescent || fontSize * 0.2,
     };

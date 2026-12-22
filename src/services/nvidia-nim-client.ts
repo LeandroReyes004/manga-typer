@@ -762,7 +762,7 @@ export async function translateWithUnifiedCloudApi(
 }
 
 /**
- * Unified Vision Crops OCR + translation supporting Gemini 2.5 Flash,
+ * Unified Vision Crops OCR + translation supporting Gemini 3.5 Flash-Lite,
  * NVIDIA Nemotron 3.5 Super VL 120B (or custom ID), and Auto-Fallback on HTTP 429 / 503.
  */
 export async function extractAndTranslateCropsUnified(

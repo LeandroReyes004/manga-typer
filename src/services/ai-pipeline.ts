@@ -909,7 +909,7 @@ export class AIPipelineOrchestrator {
 
   private getProviderDisplayLabel(): string {
     if (this.config.cloudProvider === 'nvidia') return 'NVIDIA NIM';
-    if (this.config.cloudProvider === 'gemini') return 'Gemini 2.5 Flash';
+    if (this.config.cloudProvider === 'gemini') return GEMINI_MODEL;
     if (isGeminiQuotaExhaustedInSession() && this.config.nvidiaApiKey.trim()) {
       return 'NVIDIA NIM (Auto-Fallback)';
     }

@@ -433,7 +433,7 @@ export function AIPipelineModal({
                       </span>
                     </div>
                     <p className="mt-0.5 text-[10px] text-zinc-400">
-                      Recortes ≤384px en Gemini 2.5 Flash o NVIDIA Nemotron VL 120B (1 llamada).
+                      Recortes ≤384px en {GEMINI_MODEL} o NVIDIA Nemotron VL (solo pruebas) en 1 llamada.
                     </p>
                   </button>
                 </div>

@@ -1,4 +1,5 @@
 import Konva from 'konva';
+import { computeKonvaTextBoxGeometry } from './text-box-geometry';
 import type {
   CanvasToolMode,
   ExportOptions,
@@ -795,25 +796,26 @@ export class KonvaRenderDriver implements IRenderDriver {
         .filter(Boolean)
         .join(' ');
 
-      const innerOffsetX = layout.innerBox.x - x;
-      const innerOffsetY = layout.innerBox.y - y;
-      const verticalCenterOffset = Math.max(0, (layout.innerBox.height - layout.fittedHeight) / 2);
-      const textBoxHeight = layout.fittedHeight + layout.fontSize * 0.3;
+      const textGeom = computeKonvaTextBoxGeometry(
+        bubble.bbox,
+        layout,
+        style.textAlign,
+        style.strokeWidth ?? 0,
+      );
 
       const fillAttrs = buildTextGradientAttrs(
         style.fillGradient,
-        layout.innerBox.width,
-        textBoxHeight,
+        textGeom.width,
+        textGeom.gradientHeight,
         style.fill,
       );
 
       if (bubble.translatedText.trim().length > 0) {
         textGroup.add(
           new Konva.Text({
-            x: innerOffsetX,
-            y: innerOffsetY + verticalCenterOffset,
-            width: layout.innerBox.width,
-            height: textBoxHeight,
+            x: textGeom.x,
+            y: textGeom.y,
+            width: textGeom.width,
             text: layout.lines.join('\n'),
             fontFamily: `"${resolvedFontFamily}", ${style.font.fallbacks.join(', ')}`,
             fontSize: layout.fontSize,
