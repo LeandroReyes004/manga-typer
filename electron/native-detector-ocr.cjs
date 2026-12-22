@@ -466,10 +466,21 @@ function rotateRgba90CCW(src, w, h) {
   return { rgba: dst, width: dstW, height: dstH };
 }
 
-async function detectLinesInCrop(detSession, rgba, width, height) {
+async function detectLinesInCrop(detSession, rgba, width, height, ocrOptions = {}) {
   const runtime = getOrt();
-  const maxSide = 384;
-  const scale = Math.min(2.0, maxSide / Math.max(width, height));
+  const maxSide = Number.isFinite(ocrOptions.maxSide) ? ocrOptions.maxSide : 384;
+  const maxUpscale = Number.isFinite(ocrOptions.maxUpscale) ? ocrOptions.maxUpscale : 2.0;
+  const minShortSide = Number.isFinite(ocrOptions.minShortSide) ? ocrOptions.minShortSide : 0;
+  const linePadXRatio = Number.isFinite(ocrOptions.linePadXRatio) ? ocrOptions.linePadXRatio : 0.45;
+  const linePadYRatio = Number.isFinite(ocrOptions.linePadYRatio) ? ocrOptions.linePadYRatio : 0.25;
+  const detThresh = Number.isFinite(ocrOptions.detThresh) ? ocrOptions.detThresh : 0.3;
+
+  const baseScale = Math.min(maxUpscale, maxSide / Math.max(width, height));
+  const shortSideScale =
+    minShortSide > 0 && Math.min(width, height) < minShortSide
+      ? Math.min(maxUpscale, minShortSide / Math.max(1, Math.min(width, height)))
+      : baseScale;
+  const scale = Math.min(maxSide / Math.max(width, height), Math.max(baseScale, shortSideScale));
   const rawW = Math.max(32, Math.round(width * scale));
   const rawH = Math.max(32, Math.round(height * scale));
   const detW = Math.max(32, Math.ceil(rawW / 32) * 32);
@@ -504,8 +515,7 @@ async function detectLinesInCrop(detSession, rgba, width, height) {
   });
   const prob = out[detSession.outputNames[0]].data;
 
-  // Standard PaddleOCR DBNet threshold (0.30)
-  const detThresh = 0.3;
+  // Standard PaddleOCR DBNet threshold (default 0.30)
   const visited = new Uint8Array(hw);
   const queue = new Int32Array(hw);
   const boxes = [];
@@ -556,8 +566,8 @@ async function detectLinesInCrop(detSession, rgba, width, height) {
       if (bw < 6 || bh < 6) continue;
 
       // Generous horizontal padding so first/last letters ("I", "...") are never clipped
-      const padX = Math.max(8, Math.round(Math.min(bw, bh) * 0.45));
-      const padY = Math.max(3, Math.round(Math.min(bw, bh) * 0.25));
+      const padX = Math.max(8, Math.round(Math.min(bw, bh) * linePadXRatio));
+      const padY = Math.max(3, Math.round(Math.min(bw, bh) * linePadYRatio));
       const sx1 = Math.max(0, Math.round(((minX - padX) / rawW) * width));
       const sy1 = Math.max(0, Math.round(((minY - padY) / rawH) * height));
       const sx2 = Math.min(width, Math.round(((maxX + padX) / rawW) * width));
@@ -639,7 +649,7 @@ function isWatermarkText(text) {
   return WATERMARK_PATTERNS.some((rx) => rx.test(clean));
 }
 
-async function runSingleLangBatch(userDataPath, detSession, lang, crops, emitProgress) {
+async function runSingleLangBatch(userDataPath, detSession, lang, crops, emitProgress, ocrOptions = {}) {
   const { session: recSession, dict, lang: activeLang } = await ensureOcrRecSession(
     userDataPath,
     lang,
@@ -656,7 +666,7 @@ async function runSingleLangBatch(userDataPath, detSession, lang, crops, emitPro
 
     let lineBoxes = crop._cachedLines;
     if (!lineBoxes) {
-      lineBoxes = await detectLinesInCrop(detSession, crop.rgba, crop.width, crop.height);
+      lineBoxes = await detectLinesInCrop(detSession, crop.rgba, crop.width, crop.height, ocrOptions);
       if (lineBoxes.length === 0) {
         lineBoxes = [{ x: 0, y: 0, width: crop.width, height: crop.height }];
       }
@@ -708,12 +718,19 @@ async function runSingleLangBatch(userDataPath, detSession, lang, crops, emitPro
 }
 
 async function runNativeRapidOcrBatch(userDataPath, payload, emitProgress) {
-  const { lang = 'en', crops = [] } = payload || {};
+  const { lang = 'en', crops = [], ocrOptions = {} } = payload || {};
   if (!Array.isArray(crops) || crops.length === 0) return [];
 
   const detSession = await ensureOcrDetSession(userDataPath, emitProgress);
   const initialLang = lang === 'auto' ? 'en' : lang;
-  const primary = await runSingleLangBatch(userDataPath, detSession, initialLang, crops, emitProgress);
+  const primary = await runSingleLangBatch(
+    userDataPath,
+    detSession,
+    initialLang,
+    crops,
+    emitProgress,
+    ocrOptions,
+  );
 
   // Automatic language rescue: if user accidentally left Japanese/Korean selected on an English webtoon
   // (primary mean confidence < 0.65), check English automatically and keep whichever scores clearly higher!
@@ -722,7 +739,14 @@ async function runNativeRapidOcrBatch(userDataPath, payload, emitProgress) {
 
   if (initialLang !== 'en' && avgPrimaryConf < 0.68) {
     emitProgress?.('Confianza baja en idioma elegido; comprobando Inglés automáticamente...', 85);
-    const enAttempt = await runSingleLangBatch(userDataPath, detSession, 'en', crops, emitProgress);
+    const enAttempt = await runSingleLangBatch(
+      userDataPath,
+      detSession,
+      'en',
+      crops,
+      emitProgress,
+      ocrOptions,
+    );
     const avgEnConf =
       enAttempt.reduce((acc, r) => acc + (r.confidence || 0), 0) / Math.max(1, enAttempt.length);
     if (avgEnConf > avgPrimaryConf + 0.14) {
@@ -731,7 +755,14 @@ async function runNativeRapidOcrBatch(userDataPath, payload, emitProgress) {
   } else if (lang === 'auto' && avgPrimaryConf < 0.72) {
     // In Auto mode, if English confidence is low, test Korean (which also handles Latin+Hangul)
     emitProgress?.('Auto-idioma comprobando Coreano/Japonés...', 85);
-    const koAttempt = await runSingleLangBatch(userDataPath, detSession, 'ko', crops, emitProgress);
+    const koAttempt = await runSingleLangBatch(
+      userDataPath,
+      detSession,
+      'ko',
+      crops,
+      emitProgress,
+      ocrOptions,
+    );
     const avgKoConf =
       koAttempt.reduce((acc, r) => acc + (r.confidence || 0), 0) / Math.max(1, koAttempt.length);
     if (avgKoConf > avgPrimaryConf + 0.1) {
