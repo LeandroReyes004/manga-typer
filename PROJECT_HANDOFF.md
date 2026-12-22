@@ -180,3 +180,14 @@ npm run deploy:cf
 - **Invariante obligatorio:** Antes de abrir un PR o desplegar, ejecutar siempre `npm test` y `npm run build` (que incluye `tsconfig.core.json`).
 - **Nunca guardar claves reales en el repo:** Las claves (`nvapi-...`, `AIzaSy...`) solo viven en `localStorage` del usuario, en `backend/.env` (ignorado por Git) o en archivos `.mtyper-key.json` compartidos fuera del control de versiones.
 - **Estado de despliegue en Cloudflare Pages:** Proyecto `manga-typer` (`https://manga-typer.pages.dev`). Cada cambio en `functions/` o `src/` se publica con `npm run deploy:cf`.
+
+---
+
+## 8. Pendientes de OCR (Coreano y Japonés — después de la presentación)
+
+> **Orden acordado:** primero **coreano**, luego **japonés**, **después de la presentación**. No tocar código todavía hasta iniciar esta fase.
+
+1. **OCR coreano:** medir primero la línea base con las páginas corregidas del usuario antes de ajustar ningún parámetro. Comprobar explícitamente si los márgenes calibrados para inglés (`cropPad=8`, `linePadX=0.60`, `linePadY=0.45`) ayudan o perjudican al coreano.
+2. **OCR japonés:** probar `manga-ocr` en local vía `onnxruntime-node` (`mayocream/manga-ocr-onnx`, licencia **Apache-2.0**, ~441 MB, descarga bajo demanda solo al usar japonés) y compararlo frente al lector actual, poniendo especial foco en **texto vertical**.
+3. **Verificación conjunta de limpieza (Cleaner):** en ambos idiomas (coreano y japonés), comprobar también la calidad de limpieza en modo Híbrido, ya que la máscara segura para IA depende directamente de las líneas de texto que detecta PP-OCR.
+4. **Adaptar el script de medición (`scripts/benchmark-ocr-en.cjs`):** generalizar el harness actual —hoy orientado a inglés— para medir de forma reproducible coreano y japonés (incluyendo normalización/métricas adecuadas por idioma y separación DEV/VAL).
