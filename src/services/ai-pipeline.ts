@@ -8,12 +8,17 @@ import type {
 import { TEXT_ROLES } from '../core/types/project-profile';
 import { autoCleanBalloonsOnCanvas } from './canvas-inpainter';
 import {
+  extractAndTranslateCropsWithGeminiVision,
   GEMINI_MODEL,
   loadGeminiApiKey,
   saveGeminiApiKey,
   type SourceLanguageOption,
   type TargetLanguageOption,
 } from './gemini-text-translator';
+import {
+  assessOcrReadingQuality,
+  shouldSkipBubbleInPageInpaint,
+} from './ocr-quality';
 import {
   loadCleanerMaskMode,
   loadCleanerMaskPaddingPx,
@@ -204,6 +209,9 @@ export interface SingleBubbleAutoOcrResult {
   translatedText?: string;
   role?: TextRole;
   confidence?: number;
+  ocrConfidence?: number;
+  ocrStatus?: 'ok' | 'uncertain' | 'approved';
+  ocrUncertainReason?: string;
 }
 
 export interface IOcrProvider {
@@ -1088,9 +1096,21 @@ export class AIPipelineOrchestrator {
             percent: prog.percent,
           }),
       );
+      const r = readings[0];
+      const ocrText = r?.text ?? '';
+      const ocrConf = Math.round((r?.confidence ?? 0) * 100) / 100;
+      const quality = assessOcrReadingQuality({
+        text: ocrText,
+        ocrConfidence: ocrConf,
+        role: bubble.role,
+        sourceLang: this.config.sourceLang,
+      });
       return {
-        sourceText: readings[0]?.text ?? '',
-        confidence: readings[0]?.confidence,
+        sourceText: ocrText,
+        confidence: ocrConf,
+        ocrConfidence: ocrConf,
+        ocrStatus: quality.status,
+        ocrUncertainReason: quality.reason,
       };
     }
 
@@ -1106,9 +1126,21 @@ export class AIPipelineOrchestrator {
           percent: prog.percent,
         }),
     );
+    const tr = readings[0];
+    const tText = tr?.text ?? '';
+    const tConf = Math.round((tr?.confidence ?? 0) * 100) / 100;
+    const tQuality = assessOcrReadingQuality({
+      text: tText,
+      ocrConfidence: tConf,
+      role: bubble.role,
+      sourceLang: this.config.sourceLang,
+    });
     return {
-      sourceText: readings[0]?.text ?? '',
-      confidence: readings[0]?.confidence,
+      sourceText: tText,
+      confidence: tConf,
+      ocrConfidence: tConf,
+      ocrStatus: tQuality.status,
+      ocrUncertainReason: tQuality.reason,
     };
   }
 
@@ -1130,6 +1162,9 @@ export class AIPipelineOrchestrator {
       sourceText: r.sourceText,
       translatedText: '',
       confidence: r.confidence,
+      ocrConfidence: r.ocrConfidence,
+      ocrStatus: r.ocrStatus,
+      ocrUncertainReason: r.ocrUncertainReason,
       visible: true,
     }));
     return { bubbles, skippedWatermarks };
@@ -1209,10 +1244,21 @@ export class AIPipelineOrchestrator {
       const byId = new Map(readings.map((r) => [r.id, r]));
       return existingBubbles.map((b) => {
         const r = byId.get(b.id);
+        const ocrText = r?.text || b.sourceText;
+        const ocrConf = Math.round((r?.confidence ?? b.ocrConfidence ?? b.confidence ?? 0) * 100) / 100;
+        const quality = assessOcrReadingQuality({
+          text: ocrText,
+          ocrConfidence: ocrConf,
+          role: b.role,
+          sourceLang: this.config.sourceLang,
+        });
         return {
           ...b,
-          sourceText: r?.text || b.sourceText,
-          confidence: r?.confidence ?? b.confidence,
+          sourceText: ocrText,
+          confidence: ocrConf,
+          ocrConfidence: ocrConf,
+          ocrStatus: b.ocrStatus === 'approved' ? 'approved' : quality.status,
+          ocrUncertainReason: b.ocrStatus === 'approved' ? undefined : quality.reason,
         };
       });
     }
@@ -1244,13 +1290,65 @@ export class AIPipelineOrchestrator {
     });
   }
 
+  /**
+   * Re-reads ONLY the specified bubble(s) with Gemini Vision (on user demand),
+   * preserving `rawOcrText` for comparison and marking them `approved`.
+   */
+  async rereadBubblesWithGeminiVision(
+    imageElement: HTMLImageElement,
+    targetBubbles: MangaBubble[],
+    profile: ProjectProfile,
+    onProgress?: (event: PipelineProgressEvent) => void,
+  ): Promise<Map<string, Partial<MangaBubble>>> {
+    if (targetBubbles.length === 0) return new Map();
+
+    onProgress?.({
+      stage: 'ocr',
+      message: `${GEMINI_MODEL} Vision releyendo ${targetBubbles.length} globo(s) dudoso(s)...`,
+      percent: 45,
+    });
+
+    const items = await extractAndTranslateCropsWithGeminiVision({
+      apiKey: this.config.geminiApiKey,
+      image: imageElement,
+      bubbles: targetBubbles,
+      glossary: profile.glossary,
+      seriesTitle: profile.seriesTitle,
+      sourceLang: this.config.sourceLang,
+      targetLang: this.config.targetLang,
+      maxCropWidth: 384,
+    });
+
+    const byId = new Map(items.map((i) => [i.id, i]));
+    const patches = new Map<string, Partial<MangaBubble>>();
+    for (const b of targetBubbles) {
+      const res = byId.get(b.id);
+      if (!res) continue;
+      const nextSource = res.rawText || b.sourceText;
+      const sourceChanged = Boolean(b.sourceText.trim()) && nextSource !== b.sourceText.trim();
+      patches.set(b.id, {
+        ...(sourceChanged ? { rawOcrText: b.rawOcrText ?? b.sourceText } : {}),
+        sourceText: nextSource,
+        translatedText: res.translatedText || b.translatedText,
+        role: res.role ?? b.role,
+        confidence: 0.98,
+        ocrConfidence: 0.98,
+        ocrStatus: 'approved',
+        ocrUncertainReason: undefined,
+      });
+    }
+    return patches;
+  }
+
   async runInpaint(
     imageElement: HTMLImageElement,
     bubbles: MangaBubble[],
     onProgress?: (event: PipelineProgressEvent) => void,
   ): Promise<string> {
     const provider = this.getInpaintProvider();
-    return provider.inpaintRegions(imageElement, bubbles, onProgress);
+    // Keep unapproved 1–2 char low-confidence SFX out of automatic page cleaning until user approves them
+    const eligibleBubbles = bubbles.filter((b) => !shouldSkipBubbleInPageInpaint(b));
+    return provider.inpaintRegions(imageElement, eligibleBubbles, onProgress);
   }
 
   async runSingleBubbleInpaint(

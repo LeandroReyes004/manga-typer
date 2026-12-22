@@ -5,6 +5,7 @@ import type {
   TextRole,
 } from '../core/types/project-profile';
 import type { SourceLanguageOption } from './gemini-text-translator';
+import { assessOcrReadingQuality } from './ocr-quality';
 
 export interface AutoDetectFilterConfig {
   detectBubbles: boolean;
@@ -36,6 +37,9 @@ export interface AutoDetectRegionResult {
   role: TextRole;
   sourceText: string;
   confidence: number;
+  ocrConfidence: number;
+  ocrStatus: 'ok' | 'uncertain';
+  ocrUncertainReason?: string;
   detectedClass: 'bubble' | 'text_bubble' | 'text_free';
 }
 
@@ -461,12 +465,23 @@ export async function autoDetectAndReadPageNative(
     if (refinedRole === 'sfx' && !filters.detectSfx) continue;
     if (refinedRole === 'floating' && !filters.detectFloating) continue;
 
+    const rawOcrConf = Math.round((ocr?.confidence ?? 0) * 100) / 100;
+    const quality = assessOcrReadingQuality({
+      text: ocrText,
+      ocrConfidence: rawOcrConf,
+      role: refinedRole,
+      sourceLang,
+    });
+
     finalRegions.push({
       bbox: c.det.bbox,
       shape: c.shape,
       role: refinedRole,
       sourceText: ocrText,
       confidence: Math.round(((c.det.score + (ocr?.confidence ?? c.det.score)) / 2) * 100) / 100,
+      ocrConfidence: rawOcrConf,
+      ocrStatus: quality.status,
+      ocrUncertainReason: quality.reason,
       detectedClass: c.det.label,
     });
   }

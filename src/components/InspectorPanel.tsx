@@ -10,6 +10,7 @@ import {
   Plus,
   RotateCcw,
   Sliders,
+  Sparkles,
   Type,
   Upload,
 } from 'lucide-react';
@@ -39,6 +40,8 @@ interface InspectorPanelProps {
   onUpdateBubble: (id: string, patch: Partial<MangaBubble>) => void;
   onCleanSingleBubble: (bubble: MangaBubble) => void;
   isCleaningSingleBubble?: boolean;
+  onRereadBubbleWithGemini?: (bubble: MangaBubble) => void;
+  isRereadingWithGemini?: boolean;
   onUpdateProfileStyle: (role: TextRole, patch: Partial<RoleStyleRule>) => void;
   onUpdateProfileFont: (role: TextRole, primaryFamily: string, googleFontName?: string) => void;
   onDuplicateProfile: (name: string, seriesTitle: string) => void;
@@ -327,6 +330,8 @@ export function InspectorPanel({
   onUpdateBubble,
   onCleanSingleBubble,
   isCleaningSingleBubble = false,
+  onRereadBubbleWithGemini,
+  isRereadingWithGemini = false,
   onUpdateProfileStyle,
   onUpdateProfileFont,
   onDuplicateProfile,
@@ -568,20 +573,76 @@ export function InspectorPanel({
 
               {/* Source OCR text */}
               <div className="space-y-1.5">
-                <label className="block space-y-1">
+                {bubble.ocrStatus === 'uncertain' && (
+                  <div className="space-y-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-[11px] text-amber-200">
+                    <div className="flex items-start gap-1.5">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+                      <div className="min-w-0 flex-1">
+                        <div className="font-semibold text-amber-100">
+                          {bubble.role === 'sfx'
+                            ? 'SFX corto dudoso (excluido de la limpieza automática)'
+                            : 'Lectura OCR dudosa'}
+                        </div>
+                        {bubble.ocrUncertainReason && (
+                          <div className="mt-0.5 text-[10px] text-amber-200/85">
+                            {bubble.ocrUncertainReason}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateBubble(bubble.id, {
+                          ocrStatus: 'approved',
+                          ocrUncertainReason: undefined,
+                        })
+                      }
+                      className="w-full rounded border border-amber-400/50 bg-amber-500/20 px-2 py-1 text-[10px] font-medium text-amber-100 transition hover:bg-amber-500/30"
+                    >
+                      {bubble.role === 'sfx'
+                        ? 'Aprobar SFX para incluirlo en limpieza'
+                        : 'Marcar lectura OCR como correcta'}
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-medium text-zinc-500">
                     Texto Original (OCR)
+                    {bubble.ocrConfidence !== undefined && (
+                      <span className="ml-1.5 font-mono text-[10px] text-zinc-500">
+                        {Math.round(bubble.ocrConfidence * 100)}%
+                      </span>
+                    )}
                   </span>
-                  <textarea
-                    rows={2}
-                    value={bubble.sourceText}
-                    onChange={(e) =>
-                      onUpdateBubble(bubble.id, { sourceText: e.target.value })
-                    }
-                    placeholder="Texto detectado por OCR..."
-                    className="w-full resize-none rounded-md border border-zinc-800/70 bg-zinc-900/50 p-2 text-xs text-zinc-400 outline-none focus:border-zinc-700"
-                  />
-                </label>
+                  {onRereadBubbleWithGemini && (
+                    <button
+                      type="button"
+                      disabled={isRereadingWithGemini}
+                      onClick={() => onRereadBubbleWithGemini(bubble)}
+                      title="Releer solo este recorte con Gemini Vision"
+                      className="flex items-center gap-1 rounded border border-indigo-500/40 bg-indigo-500/10 px-1.5 py-0.5 text-[10px] font-medium text-indigo-300 transition hover:bg-indigo-500/20 disabled:opacity-50"
+                    >
+                      {isRereadingWithGemini ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-3 w-3" />
+                      )}
+                      <span>Releer con Gemini</span>
+                    </button>
+                  )}
+                </div>
+
+                <textarea
+                  rows={2}
+                  value={bubble.sourceText}
+                  onChange={(e) =>
+                    onUpdateBubble(bubble.id, { sourceText: e.target.value })
+                  }
+                  placeholder="Texto detectado por OCR..."
+                  className="w-full resize-none rounded-md border border-zinc-800/70 bg-zinc-900/50 p-2 text-xs text-zinc-400 outline-none focus:border-zinc-700"
+                />
 
                 {bubble.rawOcrText && bubble.rawOcrText.trim() !== bubble.sourceText.trim() && (
                   <div className="rounded-md border border-zinc-800/80 bg-zinc-950/80 px-2 py-1.5 text-[10px]">

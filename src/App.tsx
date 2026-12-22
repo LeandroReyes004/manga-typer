@@ -56,6 +56,7 @@ import {
   type ResolvedFontInfo,
 } from './services/font-resolver';
 import { isNativeDetectorOcrAvailable } from './services/native-detector-ocr-service';
+import { shouldSkipBubbleInPageInpaint } from './services/ocr-quality';
 import {
   createDuplicatedProfile,
   downloadProfileAsJson,
@@ -903,6 +904,9 @@ export function App() {
                       translatedText: result.translatedText ?? b.translatedText,
                       role: result.role ?? b.role,
                       confidence: result.confidence ?? b.confidence,
+                      ocrConfidence: result.ocrConfidence ?? b.ocrConfidence,
+                      ocrStatus: result.ocrStatus ?? b.ocrStatus,
+                      ocrUncertainReason: result.ocrUncertainReason,
                     },
               ),
             }));
@@ -1244,6 +1248,54 @@ export function App() {
     [activePage, baseImage, inpaintedImage, showToast, updatePageById],
   );
 
+  const handleRereadBubblesWithGemini = useCallback(
+    async (targets: MangaBubble[]) => {
+      if (!activePage || !baseImage || targets.length === 0) return;
+      if (!aiConfig.geminiApiKey.trim()) {
+        showToast(
+          'Configura tu API Key de Gemini en Pipeline IA para releer globos con Gemini.',
+          'error',
+        );
+        return;
+      }
+      const pageId = activePage.id;
+      try {
+        setPipelineProgress({
+          stage: 'ocr',
+          message: `Releyendo ${targets.length} globo(s) con Gemini Vision...`,
+          percent: 25,
+        });
+        const patches = await orchestratorRef.current.rereadBubblesWithGeminiVision(
+          baseImage,
+          targets,
+          activeProfile,
+          (ev) => setPipelineProgress(ev),
+        );
+        if (patches.size === 0) {
+          showToast('Gemini no devolvió cambios para los globos seleccionados.', 'error');
+          return;
+        }
+        updatePageById(pageId, (page) => ({
+          ...page,
+          balloons: page.balloons.map((b) => {
+            const patch = patches.get(b.id);
+            return patch ? { ...b, ...patch } : b;
+          }),
+        }));
+        showToast(
+          `Gemini releyó ${patches.size} globo${patches.size === 1 ? '' : 's'} correctamente.`,
+        );
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Error al releer con Gemini Vision.';
+        showToast(message, 'error');
+      } finally {
+        setPipelineProgress(null);
+      }
+    },
+    [activePage, activeProfile, aiConfig.geminiApiKey, baseImage, showToast, updatePageById],
+  );
+
   const handleRunSingleStage = useCallback(
     async (stage: 'ocr' | 'inpaint' | 'translate') => {
       if (!activePage || !baseImage || !baseImageDataUrl) return;
@@ -1270,13 +1322,18 @@ export function App() {
             return;
           }
           setPipelineProgress({ stage: 'inpaint', message: 'Iniciando limpieza de globos...', percent: 15 });
+          const skippedSfx = bubbles.filter((b) => shouldSkipBubbleInPageInpaint(b)).length;
           const cleanedUrl = await orchestratorRef.current.runInpaint(
             baseImage,
             bubbles,
             (ev) => setPipelineProgress(ev),
           );
           updatePageById(pageId, (page) => ({ ...page, inpaintedImage: cleanedUrl }));
-          showToast('Capa de inpainting actualizada.');
+          showToast(
+            skippedSfx > 0
+              ? `Capa de inpainting actualizada (${skippedSfx} SFX dudoso${skippedSfx === 1 ? '' : 's'} omitido${skippedSfx === 1 ? '' : 's'} hasta aprobar).`
+              : 'Capa de inpainting actualizada.',
+          );
         } else {
           if (bubbles.length === 0) {
             showToast('No hay globos para traducir.', 'error');
@@ -1485,6 +1542,12 @@ export function App() {
           onToggleBubbleLocked={handleToggleBubbleLocked}
           onDeleteBubble={handleDeleteBubble}
           onAddQuickBubble={handleAddQuickBubble}
+          onRereadUncertainWithGemini={() =>
+            void handleRereadBubblesWithGemini(
+              bubbles.filter((b) => b.ocrStatus === 'uncertain'),
+            )
+          }
+          isRereadingWithGemini={pipelineProgress?.stage === 'ocr'}
         />
 
         <MangaCanvas
@@ -1518,6 +1581,8 @@ export function App() {
           onUpdateBubble={handleUpdateBubble}
           onCleanSingleBubble={(bubble) => void handleCleanSingleBubble(bubble)}
           isCleaningSingleBubble={pipelineProgress?.stage === 'inpaint'}
+          onRereadBubbleWithGemini={(bubble) => void handleRereadBubblesWithGemini([bubble])}
+          isRereadingWithGemini={pipelineProgress?.stage === 'ocr'}
           onUpdateProfileStyle={handleUpdateProfileStyle}
           onUpdateProfileFont={handleUpdateProfileFont}
           onDuplicateProfile={handleDuplicateProfile}

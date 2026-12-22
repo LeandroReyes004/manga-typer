@@ -7,6 +7,7 @@ import {
   EyeOff,
   Image as ImageIcon,
   Layers,
+  Loader2,
   Lock,
   MessageSquareText,
   Paintbrush,
@@ -50,6 +51,8 @@ interface LayersPanelProps {
   onToggleBubbleLocked: (id: string) => void;
   onDeleteBubble: (id: string) => void;
   onAddQuickBubble: () => void;
+  onRereadUncertainWithGemini?: () => void;
+  isRereadingWithGemini?: boolean;
 }
 
 function LayerKindIcon({ kind }: { kind: CanvasLayer['kind'] }) {
@@ -77,6 +80,8 @@ export function LayersPanel({
   onToggleBubbleLocked,
   onDeleteBubble,
   onAddQuickBubble,
+  onRereadUncertainWithGemini,
+  isRereadingWithGemini = false,
 }: LayersPanelProps) {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
@@ -84,6 +89,7 @@ export function LayersPanel({
   const activeLayer = layers.find((l) => l.id === activeLayerId) ?? layers[layers.length - 1];
   // Display top-most z-index layer first (Photoshop / Clip Studio convention)
   const displayLayers = [...layers].reverse();
+  const uncertainBubbles = renderedBubbles.filter((r) => r.bubble.ocrStatus === 'uncertain');
 
   const startRename = (layer: CanvasLayer) => {
     setRenamingId(layer.id);
@@ -305,6 +311,27 @@ export function LayersPanel({
           </button>
         </div>
 
+        {uncertainBubbles.length > 0 && onRereadUncertainWithGemini && (
+          <button
+            type="button"
+            disabled={isRereadingWithGemini}
+            onClick={onRereadUncertainWithGemini}
+            title="Releer únicamente los globos marcados como dudosos usando Gemini Vision en una sola llamada"
+            className="mb-2 flex w-full items-center justify-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-[11px] font-medium text-amber-200 transition hover:bg-amber-500/20 disabled:opacity-50"
+          >
+            {isRereadingWithGemini ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5 text-amber-300" />
+            )}
+            <span>
+              {isRereadingWithGemini
+                ? 'Releyendo dudosos con Gemini...'
+                : `Releer ${uncertainBubbles.length} dudoso${uncertainBubbles.length === 1 ? '' : 's'} con Gemini`}
+            </span>
+          </button>
+        )}
+
         <div className="flex-1 space-y-1.5 overflow-y-auto pr-0.5">
           {renderedBubbles.length === 0 ? (
             <div className="rounded-lg border border-dashed border-zinc-800 p-4 text-center text-xs text-zinc-500">
@@ -316,6 +343,7 @@ export function LayersPanel({
             renderedBubbles.map((item, idx) => {
               const bubble: MangaBubble = item.bubble;
               const isSelected = bubble.id === selectedBubbleId;
+              const isUncertain = bubble.ocrStatus === 'uncertain';
               const preview = bubble.translatedText.trim() || bubble.sourceText.trim() || '(Vacío)';
 
               return (
@@ -325,7 +353,9 @@ export function LayersPanel({
                   className={`group cursor-pointer rounded-md border p-2 transition ${
                     isSelected
                       ? 'border-indigo-500/80 bg-indigo-950/35'
-                      : 'border-zinc-800/80 bg-zinc-900/50 hover:border-zinc-700 hover:bg-zinc-900'
+                      : isUncertain
+                        ? 'border-amber-500/45 bg-amber-950/15 hover:border-amber-400/70'
+                        : 'border-zinc-800/80 bg-zinc-900/50 hover:border-zinc-700 hover:bg-zinc-900'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-1">
@@ -359,6 +389,18 @@ export function LayersPanel({
                   <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-zinc-400">
                     {preview}
                   </p>
+
+                  {isUncertain && (
+                    <div
+                      title={bubble.ocrUncertainReason || 'Lectura OCR dudosa'}
+                      className="mt-1 flex items-center gap-1 rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300"
+                    >
+                      <AlertTriangle className="h-3 w-3 shrink-0 text-amber-400" />
+                      <span className="truncate">
+                        {bubble.role === 'sfx' ? 'SFX sin aprobar' : 'OCR dudoso'}
+                      </span>
+                    </div>
+                  )}
 
                   <div className="mt-1.5 flex items-center justify-between border-t border-zinc-800/60 pt-1">
                     <span className="text-[10px] text-zinc-500">
