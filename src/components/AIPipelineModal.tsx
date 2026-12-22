@@ -298,25 +298,25 @@ export function AIPipelineModal({
                   {(
                     [
                       {
-                        id: 'nvidia',
-                        label: 'NVIDIA NIM',
-                        sub: 'Nemotron VL / Riva 4B',
-                        icon: <Zap className="h-3.5 w-3.5 text-lime-400" />,
-                        activeCls: 'border-lime-500/70 bg-lime-950/35 text-zinc-100',
-                      },
-                      {
                         id: 'gemini',
-                        label: 'Google Gemini',
-                        sub: GEMINI_MODEL,
+                        label: 'Google Gemini (Rec.)',
+                        sub: `${GEMINI_MODEL} · Trabajo real`,
                         icon: <Sparkles className="h-3.5 w-3.5 text-indigo-400" />,
                         activeCls: 'border-indigo-500 bg-indigo-950/60 text-zinc-100',
                       },
                       {
                         id: 'auto-fallback',
                         label: 'Auto-Fallback',
-                        sub: 'Gemini ↔ NVIDIA (429/503)',
+                        sub: 'Gemini + NVIDIA (solo pruebas)',
                         icon: <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />,
                         activeCls: 'border-emerald-500/70 bg-emerald-950/40 text-zinc-100',
+                      },
+                      {
+                        id: 'nvidia',
+                        label: 'NVIDIA NIM (Solo pruebas)',
+                        sub: 'Endpoint gratuito · No producción',
+                        icon: <Zap className="h-3.5 w-3.5 text-amber-400" />,
+                        activeCls: 'border-amber-500/70 bg-amber-950/30 text-zinc-100',
                       },
                     ] as Array<{
                       id: CloudApiProvider;
@@ -660,8 +660,9 @@ export function AIPipelineModal({
                     </>
                   ) : config.cloudProvider === 'nvidia' ? (
                     <>
-                      Conectado vía proxy CORS <code className="text-lime-300">/nvidia-api</code> →{' '}
-                      <code className="text-zinc-300">integrate.api.nvidia.com</code>.
+                      <strong className="text-amber-300">Solo pruebas (endpoint gratuito):</strong>{' '}
+                      vía proxy <code className="text-lime-300">/nvidia-api</code>. Para capítulos
+                      reales usa <strong className="text-indigo-300">Google Gemini</strong>.
                     </>
                   ) : (
                     <>

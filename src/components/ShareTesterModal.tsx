@@ -37,20 +37,16 @@ export function ShareTesterModal({
   onChangeConfig,
   onImportTesterFile,
 }: ShareTesterModalProps) {
-  const [includeNvidiaKey, setIncludeNvidiaKey] = useState(() => Boolean(config.nvidiaApiKey));
-  const [includeGeminiKey, setIncludeGeminiKey] = useState(() => Boolean(config.geminiApiKey));
   const [includeProfile, setIncludeProfile] = useState(true);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const sharePayload = useMemo(
     () =>
       buildTesterSharePayload(config, {
-        includeGeminiKey,
-        includeNvidiaKey,
         includeProfile,
         activeProfile,
       }),
-    [config, includeGeminiKey, includeNvidiaKey, includeProfile, activeProfile],
+    [config, includeProfile, activeProfile],
   );
 
   const shareUrl = useMemo(() => encodeTesterShareUrl(sharePayload), [sharePayload]);
@@ -122,34 +118,12 @@ export function ShareTesterModal({
             <p className="text-[11px] leading-relaxed text-zinc-400">
               Al abrir el enlace generado (o arrastrar el archivo{' '}
               <code className="text-zinc-200">.mtyper-key.json</code> sobre el lienzo), la app
-              guarda automáticamente la API Key, modelo, idiomas y perfil en el navegador del tester
-              y limpia el hash de la URL al instante.
+              aplica automáticamente los idiomas, modelo, perfil tipográfico y glosario sin incluir
+              ninguna clave API personal.
             </p>
 
             {/* Inclusion checkboxes */}
             <div className="flex flex-wrap gap-3 text-xs text-zinc-300">
-              <label className="flex cursor-pointer items-center gap-1.5">
-                <input
-                  type="checkbox"
-                  checked={includeNvidiaKey}
-                  onChange={(e) => setIncludeNvidiaKey(e.target.checked)}
-                  className="accent-indigo-500"
-                />
-                <span>
-                  NVIDIA Key {config.nvidiaApiKey ? '(lista)' : '(vacía)'}
-                </span>
-              </label>
-              <label className="flex cursor-pointer items-center gap-1.5">
-                <input
-                  type="checkbox"
-                  checked={includeGeminiKey}
-                  onChange={(e) => setIncludeGeminiKey(e.target.checked)}
-                  className="accent-indigo-500"
-                />
-                <span>
-                  Gemini Key {config.geminiApiKey ? '(lista)' : '(vacía)'}
-                </span>
-              </label>
               <label className="flex cursor-pointer items-center gap-1.5">
                 <input
                   type="checkbox"
@@ -185,7 +159,7 @@ export function ShareTesterModal({
               <button
                 type="button"
                 onClick={() => downloadTesterKeyFile(sharePayload)}
-                title="Descargar archivo tester-config.mtyper-key.json"
+                title="Descargar archivo de configuración tester-config.mtyper-key.json (sin claves API)"
                 className="flex shrink-0 items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800"
               >
                 <Download className="h-3.5 w-3.5 text-emerald-400" />
@@ -193,15 +167,14 @@ export function ShareTesterModal({
               </button>
             </div>
 
-            {(includeNvidiaKey || includeGeminiKey) && (
-              <div className="flex items-start gap-1.5 rounded-md border border-amber-500/25 bg-amber-950/20 px-2.5 py-1.5 text-[10px] text-amber-200/90">
-                <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
-                <span>
-                  Comparte este enlace o archivo únicamente con testers de confianza: contiene tus
-                  claves API en base64 para acceso directo.
-                </span>
-              </div>
-            )}
+            <div className="flex items-start gap-1.5 rounded-md border border-emerald-500/25 bg-emerald-950/20 px-2.5 py-1.5 text-[10px] text-emerald-200/90">
+              <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
+              <span>
+                Por seguridad, ni el enlace <code className="text-emerald-100">#tester=...</code> ni
+                el archivo <code className="text-emerald-100">.mtyper-key.json</code> exportan tus
+                claves API. Cada usuario configura su propia clave en <strong>Pipeline IA</strong>.
+              </span>
+            </div>
           </div>
 
           {/* Section 2: Tunnel & Portable Build (dist/ + Optional Production Proxy) */}

@@ -157,7 +157,7 @@ export const DEFAULT_AI_PIPELINE_CONFIG: AIPipelineConfig = {
   cleanerSmartSkipWhite: true,
   cleanerMaskPaddingPx: 10,
   cleanerMaskMode: 'text-smart',
-  cloudProvider: 'auto-fallback',
+  cloudProvider: 'gemini',
   sourceLang: 'ja',
   targetLang: 'es-neutral',
   geminiApiKey: '',

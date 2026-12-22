@@ -276,8 +276,6 @@ export function App() {
         nvidiaModel: payload.nvidiaModel,
         sourceLang: payload.sourceLang,
         targetLang: payload.targetLang,
-        ...(payload.geminiApiKey !== undefined ? { geminiApiKey: payload.geminiApiKey } : {}),
-        ...(payload.nvidiaApiKey !== undefined ? { nvidiaApiKey: payload.nvidiaApiKey } : {}),
         ...(payload.nvidiaCustomModel !== undefined
           ? { nvidiaCustomModel: payload.nvidiaCustomModel }
           : {}),
@@ -302,7 +300,11 @@ export function App() {
         setActiveProfileId(importedProfile.id);
       }
 
-      showToast(`Acceso Tester aplicado desde ${sourceLabel}. ¡Listo para usar!`);
+      showToast(
+        payload.ignoredLegacyKeys
+          ? `Configuración aplicada desde ${sourceLabel} (las claves API del archivo antiguo se ignoraron por seguridad).`
+          : `Configuración Tester aplicada desde ${sourceLabel}. ¡Listo para usar!`,
+      );
     },
     [showToast],
   );

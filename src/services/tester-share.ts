@@ -17,14 +17,14 @@ export interface TesterSharePayload {
   mode: 'browser-hybrid';
   cloudProvider: CloudApiProvider;
   hybridOcrEngine: HybridOcrEngine;
-  geminiApiKey?: string;
-  nvidiaApiKey?: string;
   nvidiaModel: NvidiaModelId;
   nvidiaCustomModel?: string;
   nvidiaProxyUrl?: string;
   sourceLang: SourceLanguageOption;
   targetLang: TargetLanguageOption;
   profile?: ProjectProfile;
+  /** True only when importing a legacy `.mtyper-key.json` / `#tester` that contained API keys (which are ignored). */
+  ignoredLegacyKeys?: boolean;
 }
 
 export type TesterParseResult =
@@ -55,20 +55,17 @@ function base64UrlToBytes(token: string): Uint8Array {
 export function buildTesterSharePayload(
   config: AIPipelineConfig,
   options: {
-    includeGeminiKey: boolean;
-    includeNvidiaKey: boolean;
     includeProfile: boolean;
     activeProfile?: ProjectProfile;
   },
 ): TesterSharePayload {
+  // Security invariant: never export API keys in `#tester=...` URLs or `.mtyper-key.json` files.
   return {
     version: 1,
     createdAt: new Date().toISOString(),
     mode: 'browser-hybrid',
     cloudProvider: config.cloudProvider,
     hybridOcrEngine: config.hybridOcrEngine,
-    geminiApiKey: options.includeGeminiKey ? config.geminiApiKey.trim() || undefined : undefined,
-    nvidiaApiKey: options.includeNvidiaKey ? config.nvidiaApiKey.trim() || undefined : undefined,
     nvidiaModel: config.nvidiaModel,
     nvidiaCustomModel: config.nvidiaCustomModel.trim() || undefined,
     nvidiaProxyUrl: config.nvidiaProxyUrl?.trim() || undefined,
@@ -100,10 +97,14 @@ export function validateTesterPayload(raw: unknown): TesterParseResult {
     rec.cloudProvider === 'nvidia' ||
     rec.cloudProvider === 'auto-fallback'
       ? rec.cloudProvider
-      : 'auto-fallback';
+      : 'gemini';
 
   const hybridOcrEngine: HybridOcrEngine =
-    rec.hybridOcrEngine === 'gemini-vision-crops' ? 'gemini-vision-crops' : 'tesseract-local';
+    rec.hybridOcrEngine === 'gemini-vision-crops' ||
+    rec.hybridOcrEngine === 'rapidocr-native' ||
+    rec.hybridOcrEngine === 'tesseract-local'
+      ? rec.hybridOcrEngine
+      : 'tesseract-local';
 
   const sourceLang: SourceLanguageOption =
     rec.sourceLang === 'auto' ||
@@ -127,6 +128,11 @@ export function validateTesterPayload(raw: unknown): TesterParseResult {
     if (validated.ok) profile = validated.profile;
   }
 
+  // Legacy `.mtyper-key.json` files may include API keys: accept the file cleanly but ignore any keys.
+  const hadLegacyKeys =
+    (typeof rec.geminiApiKey === 'string' && rec.geminiApiKey.trim().length > 0) ||
+    (typeof rec.nvidiaApiKey === 'string' && rec.nvidiaApiKey.trim().length > 0);
+
   return {
     ok: true,
     payload: {
@@ -135,8 +141,6 @@ export function validateTesterPayload(raw: unknown): TesterParseResult {
       mode: 'browser-hybrid',
       cloudProvider,
       hybridOcrEngine,
-      geminiApiKey: typeof rec.geminiApiKey === 'string' ? rec.geminiApiKey : undefined,
-      nvidiaApiKey: typeof rec.nvidiaApiKey === 'string' ? rec.nvidiaApiKey : undefined,
       nvidiaModel,
       nvidiaCustomModel:
         typeof rec.nvidiaCustomModel === 'string' ? rec.nvidiaCustomModel : undefined,
@@ -144,6 +148,7 @@ export function validateTesterPayload(raw: unknown): TesterParseResult {
       sourceLang,
       targetLang,
       profile,
+      ...(hadLegacyKeys ? { ignoredLegacyKeys: true } : {}),
     },
   };
 }

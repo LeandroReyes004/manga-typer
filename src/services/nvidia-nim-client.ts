@@ -243,7 +243,7 @@ export function saveNvidiaApiKey(apiKey: string): void {
 }
 
 export function loadCloudProvider(): CloudApiProvider {
-  if (typeof window === 'undefined' || !window.localStorage) return 'auto-fallback';
+  if (typeof window === 'undefined' || !window.localStorage) return 'gemini';
   try {
     const saved = window.localStorage.getItem(CLOUD_PROVIDER_STORAGE);
     if (saved === 'gemini' || saved === 'nvidia' || saved === 'auto-fallback') {
@@ -252,7 +252,7 @@ export function loadCloudProvider(): CloudApiProvider {
   } catch {
     // Ignore
   }
-  return 'auto-fallback';
+  return 'gemini';
 }
 
 export function saveCloudProvider(provider: CloudApiProvider): void {
