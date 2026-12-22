@@ -566,7 +566,13 @@ async function detectLinesInCrop(detSession, rgba, width, height, ocrOptions = {
       const bh = maxY - minY + 1;
       if (bw < 6 || bh < 6) continue;
 
-      // Generous horizontal padding so first/last letters ("I", "...") are never clipped
+      // Tight raw DBNet text-line bounds (for frame-safe AI inpainting masks)
+      const tx1 = Math.max(0, Math.round((minX / rawW) * width));
+      const ty1 = Math.max(0, Math.round((minY / rawH) * height));
+      const tx2 = Math.min(width, Math.round(((maxX + 1) / rawW) * width));
+      const ty2 = Math.min(height, Math.round(((maxY + 1) / rawH) * height));
+
+      // Generous horizontal padding so first/last letters ("I", "...") are never clipped in 48px CTC recognition
       const padX = Math.max(8, Math.round(Math.min(bw, bh) * linePadXRatio));
       const padY = Math.max(3, Math.round(Math.min(bw, bh) * linePadYRatio));
       const sx1 = Math.max(0, Math.round(((minX - padX) / rawW) * width));
@@ -575,7 +581,18 @@ async function detectLinesInCrop(detSession, rgba, width, height, ocrOptions = {
       const sy2 = Math.min(height, Math.round(((maxY + padY) / rawH) * height));
 
       if (sx2 - sx1 >= 8 && sy2 - sy1 >= 8) {
-        boxes.push({ x: sx1, y: sy1, width: sx2 - sx1, height: sy2 - sy1 });
+        boxes.push({
+          x: sx1,
+          y: sy1,
+          width: sx2 - sx1,
+          height: sy2 - sy1,
+          tightBox: {
+            x: tx1,
+            y: ty1,
+            width: Math.max(4, tx2 - tx1),
+            height: Math.max(4, ty2 - ty1),
+          },
+        });
       }
     }
   }
@@ -691,6 +708,7 @@ async function runSingleLangBatch(userDataPath, detSession, lang, crops, emitPro
     }
 
     const lines = [];
+    const recognizedTightBoxes = [];
     let confSum = 0;
     for (const lb of ordered) {
       let sub = cropRgba(crop.rgba, crop.width, crop.height, lb.x, lb.y, lb.width, lb.height);
@@ -701,8 +719,14 @@ async function runSingleLangBatch(userDataPath, detSession, lang, crops, emitPro
       if (rec.text) {
         lines.push(rec.text);
         confSum += rec.confidence;
+        if (lb.tightBox) recognizedTightBoxes.push(lb.tightBox);
       }
     }
+
+    const detectedTightBoxes =
+      recognizedTightBoxes.length > 0
+        ? recognizedTightBoxes
+        : ordered.map((lb) => lb.tightBox).filter(Boolean);
 
     const joined = activeLang === 'ja' ? lines.join('') : lines.join(' ').replace(/\s+/g, ' ').trim();
     const confidence = lines.length > 0 ? confSum / lines.length : 0;
@@ -712,6 +736,7 @@ async function runSingleLangBatch(userDataPath, detSession, lang, crops, emitPro
       text: joined,
       confidence,
       isWatermark: isWatermarkText(joined),
+      lineBoxes: detectedTightBoxes,
     });
   }
 
@@ -774,9 +799,33 @@ async function runNativeRapidOcrBatch(userDataPath, payload, emitProgress) {
   return primary;
 }
 
+async function runNativeTextLineDetectBatch(userDataPath, payload, emitProgress) {
+  const { crops = [], ocrOptions = {} } = payload || {};
+  if (!Array.isArray(crops) || crops.length === 0) return [];
+
+  const detSession = await ensureOcrDetSession(userDataPath, emitProgress);
+  const results = [];
+  for (let idx = 0; idx < crops.length; idx += 1) {
+    const crop = crops[idx];
+    const detected = await detectLinesInCrop(
+      detSession,
+      crop.rgba,
+      crop.width,
+      crop.height,
+      ocrOptions,
+    );
+    results.push({
+      id: crop.id,
+      lineBoxes: detected.map((b) => b.tightBox).filter(Boolean),
+    });
+  }
+  return results;
+}
+
 module.exports = {
   checkCachedDetectorOcrModels,
   releaseDetectorOcrSessions,
   runNativeComicDetection,
   runNativeRapidOcrBatch,
+  runNativeTextLineDetectBatch,
 };

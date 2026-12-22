@@ -107,6 +107,14 @@ export interface DesktopBridge {
     lang: string;
     crops: Array<{ id: string; width: number; height: number; rgba: Uint8Array }>;
   }) => Promise<NativeRapidOcrResult[]>;
+  runNativeTextLineDetect?: (payload: {
+    crops: Array<{ id: string; width: number; height: number; rgba: Uint8Array }>;
+  }) => Promise<
+    Array<{
+      id: string;
+      lineBoxes: Array<{ x: number; y: number; width: number; height: number }>;
+    }>
+  >;
   onNativeDetectProgress?: (
     cb: (payload: { message: string; percent: number }) => void,
   ) => () => void;

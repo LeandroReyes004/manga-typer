@@ -907,6 +907,7 @@ export function App() {
                       ocrConfidence: result.ocrConfidence ?? b.ocrConfidence,
                       ocrStatus: result.ocrStatus ?? b.ocrStatus,
                       ocrUncertainReason: result.ocrUncertainReason,
+                      ocrLineBoxes: result.ocrLineBoxes ?? b.ocrLineBoxes,
                     },
               ),
             }));
@@ -1175,7 +1176,15 @@ export function App() {
       }));
       setSelectedBubbleId(nextBubbles[0]?.id ?? null);
       setToolMode('select');
-      showToast(`Pipeline completado: ${nextBubbles.length} globos limpios y autoajustados.`);
+      const skippedUnsafe = orchestratorRef.current.getLastSkippedUnsafeBubbleIds();
+      if (skippedUnsafe.length > 0) {
+        showToast(
+          `Pipeline completado, pero ${skippedUnsafe.length} globo(s) no se limpiaron porque no se pudo crear una máscara segura.`,
+          'error',
+        );
+      } else {
+        showToast(`Pipeline completado: ${nextBubbles.length} globos limpios y autoajustados.`);
+      }
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : 'Error al ejecutar el pipeline de IA.',
@@ -1237,7 +1246,15 @@ export function App() {
           (ev) => setPipelineProgress(ev),
         );
         updatePageById(pageId, (page) => ({ ...page, inpaintedImage: cleanedUrl }));
-        showToast('Globo limpiado correctamente.');
+        const skippedUnsafe = orchestratorRef.current.getLastSkippedUnsafeBubbleIds();
+        if (skippedUnsafe.length > 0) {
+          showToast(
+            'No se pudo crear una máscara segura para este globo; no se limpió para no borrar el marco/fondo.',
+            'error',
+          );
+        } else {
+          showToast('Globo limpiado correctamente.');
+        }
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Error al limpiar el globo.';
         showToast(message, 'error');
@@ -1329,11 +1346,26 @@ export function App() {
             (ev) => setPipelineProgress(ev),
           );
           updatePageById(pageId, (page) => ({ ...page, inpaintedImage: cleanedUrl }));
-          showToast(
-            skippedSfx > 0
-              ? `Capa de inpainting actualizada (${skippedSfx} SFX dudoso${skippedSfx === 1 ? '' : 's'} omitido${skippedSfx === 1 ? '' : 's'} hasta aprobar).`
-              : 'Capa de inpainting actualizada.',
-          );
+          const skippedUnsafe = orchestratorRef.current.getLastSkippedUnsafeBubbleIds();
+          if (skippedUnsafe.length > 0) {
+            const unsafeNums = skippedUnsafe
+              .map((sid) => {
+                const idx = bubbles.findIndex((b) => b.id === sid);
+                return idx >= 0 ? `#${idx + 1}` : null;
+              })
+              .filter(Boolean)
+              .join(', ');
+            showToast(
+              `Inpainting terminado, pero se omitió ${skippedUnsafe.length} globo(s) (${unsafeNums || 'sin máscara segura'}) para proteger el marco/fondo.`,
+              'error',
+            );
+          } else {
+            showToast(
+              skippedSfx > 0
+                ? `Capa de inpainting actualizada (${skippedSfx} SFX dudoso${skippedSfx === 1 ? '' : 's'} omitido${skippedSfx === 1 ? '' : 's'} hasta aprobar).`
+                : 'Capa de inpainting actualizada.',
+            );
+          }
         } else {
           if (bubbles.length === 0) {
             showToast('No hay globos para traducir.', 'error');

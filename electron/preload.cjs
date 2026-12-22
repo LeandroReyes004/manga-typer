@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld('mangaTyperDesktop', {
   checkNativeDetectorOcr: () => ipcRenderer.invoke('manga-typer:detect-check-cache'),
   runNativeComicDetect: (payload) => ipcRenderer.invoke('manga-typer:detect-regions', payload),
   runNativeRapidOcr: (payload) => ipcRenderer.invoke('manga-typer:rapid-ocr', payload),
+  runNativeTextLineDetect: (payload) => ipcRenderer.invoke('manga-typer:detect-text-lines', payload),
   onNativeDetectProgress: (callback) => {
     const handler = (_event, payload) => callback(payload);
     ipcRenderer.on('manga-typer:detect-progress', handler);

@@ -11,6 +11,7 @@ import {
   type InpaintCacheInfo,
   type OnnxInpaintModelId,
 } from './local-inpaint-models';
+import { detectTextLinesForBubblesNative } from './native-detector-ocr-service';
 import type {
   InpaintCropJob,
   InpaintCropResult,
@@ -579,16 +580,145 @@ function drawFullBubbleMaskOnCrop(
   ctx.restore();
 }
 
+/**
+ * Builds a frame-safe binary mask (0 or 255 in 512×512 crop coordinates) strictly limited
+ * to PP-OCR detected text lines + a small margin.
+ * Leaves decorative caption frames (e.g. VERITAS), speech balloon outlines, and background art
+ * completely outside the mask (`0`). Returns `null` if no safe mask can be constructed.
+ */
+export function buildOcrLineBoxesMask(
+  lineBoxes: BoundingBox[] | undefined,
+  bubble: Pick<MangaBubble, 'bbox' | 'role'>,
+  cropX: number,
+  cropY: number,
+  cropW: number,
+  cropH: number,
+  size: number,
+  maskPadPx: number,
+): Uint8Array<ArrayBuffer> | null {
+  if (!Array.isArray(lineBoxes) || lineBoxes.length === 0) return null;
+
+  const bbox = bubble.bbox;
+  const isUnenclosed = bubble.role === 'floating' || bubble.role === 'sfx';
+  const scaleX = size / cropW;
+  const scaleY = size / cropH;
+  const safeMargin = 14;
+
+  // DBNet (`ch_PP-OCRv4_det`) outputs shrunken text-core boxes (~60% of actual glyph height).
+  // Unclip each detected line proportionally to its minor dimension so full ascenders, descenders,
+  // commas, and thick letter outlines sit cleanly inside the mask with zero leftover ghost edges,
+  // while still clamping strictly inside `frameInsetPx` so decorative frames & balloon borders stay untouched.
+  const basePadPx = clamp(Math.round(maskPadPx * 0.6), 4, 8);
+  const frameInsetPx = isUnenclosed
+    ? -clamp(Math.round(maskPadPx * 1.1), 8, 16)
+    : clamp(Math.round(Math.min(bbox.width, bbox.height) * 0.055), 6, 14);
+
+  const allowedMinX = bbox.x + frameInsetPx;
+  const allowedMinY = bbox.y + frameInsetPx;
+  const allowedMaxX = bbox.x + bbox.width - frameInsetPx;
+  const allowedMaxY = bbox.y + bbox.height - frameInsetPx;
+  if (allowedMaxX <= allowedMinX + 4 || allowedMaxY <= allowedMinY + 4) return null;
+
+  const mask = new Uint8Array(size * size);
+  let validLines = 0;
+
+  for (const lb of lineBoxes) {
+    if (lb.width < 3 || lb.height < 3) continue;
+
+    // Require line center to fall inside the bubble's bbox (ignore stray detections outside the box)
+    const lcx = lb.x + lb.width / 2;
+    const lcy = lb.y + lb.height / 2;
+    if (
+      lcx < bbox.x ||
+      lcx > bbox.x + bbox.width ||
+      lcy < bbox.y ||
+      lcy > bbox.y + bbox.height
+    ) {
+      continue;
+    }
+
+    // For framed regions, skip thin border-hugging sliver artifacts (e.g. a detected frame bar)
+    if (!isUnenclosed) {
+      const nearTopOrBot =
+        lcy < bbox.y + bbox.height * 0.09 || lcy > bbox.y + bbox.height * 0.91;
+      const nearLeftOrRight =
+        lcx < bbox.x + bbox.width * 0.09 || lcx > bbox.x + bbox.width * 0.91;
+      if (nearTopOrBot && lb.width > bbox.width * 0.72 && lb.height < bbox.height * 0.12) {
+        continue;
+      }
+      if (nearLeftOrRight && lb.height > bbox.height * 0.72 && lb.width < bbox.width * 0.12) {
+        continue;
+      }
+    }
+
+    const minorDim = Math.min(lb.width, lb.height);
+    const padX = clamp(Math.round(minorDim * 0.95), basePadPx + 8, 24);
+    const padY = clamp(Math.round(minorDim * 0.85), basePadPx + 6, 20);
+
+    const px1 = clamp(lb.x - padX, allowedMinX, allowedMaxX);
+    const py1 = clamp(lb.y - padY, allowedMinY, allowedMaxY);
+    const px2 = clamp(lb.x + lb.width + padX, allowedMinX, allowedMaxX);
+    const py2 = clamp(lb.y + lb.height + padY, allowedMinY, allowedMaxY);
+    if (px2 - px1 < 4 || py2 - py1 < 4) continue;
+
+    const x1 = clamp(Math.floor((px1 - cropX) * scaleX), safeMargin, size - safeMargin);
+    const y1 = clamp(Math.floor((py1 - cropY) * scaleY), safeMargin, size - safeMargin);
+    const x2 = clamp(Math.ceil((px2 - cropX) * scaleX), safeMargin, size - safeMargin);
+    const y2 = clamp(Math.ceil((py2 - cropY) * scaleY), safeMargin, size - safeMargin);
+    if (x2 - x1 < 4 || y2 - y1 < 4) continue;
+
+    for (let y = y1; y < y2; y += 1) {
+      const row = y * size;
+      for (let x = x1; x < x2; x += 1) {
+        mask[row + x] = 255;
+      }
+    }
+    validLines += 1;
+  }
+
+  if (validLines === 0) return null;
+
+  // Measure coverage inside bubble bbox (in 512×512 space) to verify the mask did not swallow the whole frame
+  const bx1 = clamp(Math.floor((bbox.x - cropX) * scaleX), 0, size - 1);
+  const by1 = clamp(Math.floor((bbox.y - cropY) * scaleY), 0, size - 1);
+  const bx2 = clamp(Math.ceil((bbox.x + bbox.width - cropX) * scaleX), bx1 + 1, size);
+  const by2 = clamp(Math.ceil((bbox.y + bbox.height - cropY) * scaleY), by1 + 1, size);
+  const boxArea = Math.max(1, (bx2 - bx1) * (by2 - by1));
+
+  let holeInsideBox = 0;
+  for (let y = by1; y < by2; y += 1) {
+    const row = y * size;
+    for (let x = bx1; x < bx2; x += 1) {
+      if (mask[row + x] > 127) holeInsideBox += 1;
+    }
+  }
+
+  const coverage = holeInsideBox / boxArea;
+  // For framed/enclosed boxes (dialogue/narration/etc.), reject masks that swallow >78% of the box
+  // so a decorative border or balloon outline is never erased. Tight floating boxes have no border.
+  if (coverage < 0.004 || (!isUnenclosed && coverage > 0.78)) {
+    return null;
+  }
+
+  return mask;
+}
+
+type PrepareCropOutcome =
+  | { status: 'ready'; crop: PreparedCrop }
+  | { status: 'skipped-unsafe' }
+  | { status: 'too-small' };
+
 function prepareCropForAi(
   sourceCanvas: HTMLCanvasElement,
   bubble: MangaBubble,
   classification: BalloonClassification,
   maskPadPx: number,
   maskMode: CleanerMaskMode,
-): PreparedCrop | null {
+  resolvedLineBoxes?: BoundingBox[],
+): PrepareCropOutcome {
   const imgW = sourceCanvas.width;
   const imgH = sourceCanvas.height;
-  if (bubble.bbox.width < 8 || bubble.bbox.height < 8) return null;
+  if (bubble.bbox.width < 8 || bubble.bbox.height < 8) return { status: 'too-small' };
 
   const effectivePad = classification.kind === 'white-balloon' ? 0 : maskPadPx;
   const { cropX, cropY, cropW, cropH } = computeContextCrop(
@@ -603,7 +733,7 @@ function prepareCropForAi(
   cropCanvas.width = size;
   cropCanvas.height = size;
   const cropCtx = cropCanvas.getContext('2d', { willReadFrequently: true });
-  if (!cropCtx) return null;
+  if (!cropCtx) return { status: 'too-small' };
 
   cropCtx.imageSmoothingEnabled = true;
   cropCtx.imageSmoothingQuality = 'high';
@@ -614,16 +744,21 @@ function prepareCropForAi(
   maskCanvas.width = size;
   maskCanvas.height = size;
   const maskCtx = maskCanvas.getContext('2d', { willReadFrequently: true });
-  if (!maskCtx) return null;
+  if (!maskCtx) return { status: 'too-small' };
 
   let maskAlpha: Uint8Array<ArrayBuffer> | null = null;
 
-  // Use Smart Text-Stroke Masking on complex art when enabled (protects hair, clothes, panel edges!)
+  // Smart safe-mask pipeline (`text-smart`, default):
+  //  - For framed / enclosed / non-SFX regions: prioritize tight PP-OCR text-line boxes (+ small margin)
+  //    so decorative frames and speech balloon outlines stay 100% untouched; fall back to smart stroke mask.
+  //  - For stylized SFX: prioritize smart stroke/chromatic mask (catches tilted/colored SFX), then PP-OCR lines.
+  //  - If NO safe mask can be built, NEVER fill the entire box: skip the bubble and notify the user!
   if (
     maskMode === 'text-smart' &&
     classification.kind !== 'white-balloon' &&
     !bubble.bbox.rotation
   ) {
+    const lineBoxes = resolvedLineBoxes ?? bubble.ocrLineBoxes;
     const scaleX = size / cropW;
     const scaleY = size / cropH;
     const bx = (bubble.bbox.x - cropX) * scaleX;
@@ -632,19 +767,30 @@ function prepareCropForAi(
     const bh = bubble.bbox.height * scaleY;
     const dilatePx = Math.max(8, Math.round(maskPadPx * Math.max(scaleX, scaleY) * 0.85) + 2);
 
-    maskAlpha = buildSmartTextStrokeMask(cropImgData, bx, by, bw, bh, dilatePx);
-    if (maskAlpha) {
-      const mImg = maskCtx.createImageData(size, size);
-      for (let i = 0; i < size * size; i += 1) {
-        const p = i * 4;
-        const v = maskAlpha[i];
-        mImg.data[p] = v;
-        mImg.data[p + 1] = v;
-        mImg.data[p + 2] = v;
-        mImg.data[p + 3] = 255;
-      }
-      maskCtx.putImageData(mImg, 0, 0);
+    const tryLineMask = () =>
+      buildOcrLineBoxesMask(lineBoxes, bubble, cropX, cropY, cropW, cropH, size, maskPadPx);
+    const tryStrokeMask = () => buildSmartTextStrokeMask(cropImgData, bx, by, bw, bh, dilatePx);
+
+    if (bubble.role === 'sfx') {
+      maskAlpha = tryStrokeMask() ?? tryLineMask();
+    } else {
+      maskAlpha = tryLineMask() ?? tryStrokeMask();
     }
+
+    if (!maskAlpha) {
+      return { status: 'skipped-unsafe' };
+    }
+
+    const mImg = maskCtx.createImageData(size, size);
+    for (let i = 0; i < size * size; i += 1) {
+      const p = i * 4;
+      const v = maskAlpha[i];
+      mImg.data[p] = v;
+      mImg.data[p + 1] = v;
+      mImg.data[p + 2] = v;
+      mImg.data[p + 3] = 255;
+    }
+    maskCtx.putImageData(mImg, 0, 0);
   }
 
   if (!maskAlpha) {
@@ -667,18 +813,21 @@ function prepareCropForAi(
   }
 
   return {
-    bubble,
-    classification,
-    cropX,
-    cropY,
-    cropW,
-    cropH,
-    maskCanvas,
-    job: {
-      id: bubble.id,
-      size,
-      imageRgbaBuffer: cropImgData.data.buffer,
-      maskAlphaBuffer: maskAlpha.buffer,
+    status: 'ready',
+    crop: {
+      bubble,
+      classification,
+      cropX,
+      cropY,
+      cropW,
+      cropH,
+      maskCanvas,
+      job: {
+        id: bubble.id,
+        size,
+        imageRgbaBuffer: cropImgData.data.buffer,
+        maskAlphaBuffer: maskAlpha.buffer,
+      },
     },
   };
 }
@@ -1001,7 +1150,13 @@ export class LocalInpaintService {
       existingInpaintedImage?: HTMLImageElement | null;
       onProgress?: (progress: LocalInpaintProgress) => void;
     },
-  ): Promise<{ dataUrl: string; aiCount: number; fastCount: number; usedFallback: boolean }> {
+  ): Promise<{
+    dataUrl: string;
+    aiCount: number;
+    fastCount: number;
+    usedFallback: boolean;
+    skippedUnsafeIds: string[];
+  }> {
     const width = imageSource.naturalWidth || imageSource.width;
     const height = imageSource.naturalHeight || imageSource.height;
     const maskPadPx = options.maskPaddingPx ?? 10;
@@ -1036,11 +1191,14 @@ export class LocalInpaintService {
         aiCount: 0,
         fastCount: 0,
         usedFallback: false,
+        skippedUnsafeIds: [],
       };
     }
 
     const imageData = sourceCtx.getImageData(0, 0, width, height);
+    const aiCandidates: Array<{ bubble: MangaBubble; classification: BalloonClassification }> = [];
     const aiTargets: PreparedCrop[] = [];
+    const skippedUnsafeIds: string[] = [];
     let fastCount = 0;
 
     for (const bubble of visibleBubbles) {
@@ -1057,9 +1215,44 @@ export class LocalInpaintService {
         continue;
       }
 
-      const prep = prepareCropForAi(sourceCanvas, bubble, classification, maskPadPx, maskMode);
-      if (prep) {
-        aiTargets.push(prep);
+      aiCandidates.push({ bubble, classification });
+    }
+
+    // Fetch tight PP-OCR text-line boxes on demand for AI bubbles that don't have them cached yet
+    const detectedLinesById =
+      maskMode === 'text-smart'
+        ? await detectTextLinesForBubblesNative(
+            imageSource,
+            aiCandidates
+              .filter(
+                ({ bubble, classification }) =>
+                  classification.kind !== 'white-balloon' &&
+                  !bubble.bbox.rotation &&
+                  (!bubble.ocrLineBoxes || bubble.ocrLineBoxes.length === 0),
+              )
+              .map(({ bubble }) => bubble),
+          )
+        : new Map<string, BoundingBox[]>();
+
+    for (const { bubble, classification } of aiCandidates) {
+      const resolvedLines =
+        bubble.ocrLineBoxes && bubble.ocrLineBoxes.length > 0
+          ? bubble.ocrLineBoxes
+          : detectedLinesById.get(bubble.id);
+
+      const prep = prepareCropForAi(
+        sourceCanvas,
+        bubble,
+        classification,
+        maskPadPx,
+        maskMode,
+        resolvedLines,
+      );
+      if (prep.status === 'ready') {
+        aiTargets.push(prep.crop);
+      } else if (prep.status === 'skipped-unsafe') {
+        // Never erase the entire box when no safe text mask could be built
+        skippedUnsafeIds.push(bubble.id);
       } else {
         cleanSingleBubbleOnCanvas(outputCtx, sourceCanvas, imageData, bubble, classification);
         fastCount += 1;
@@ -1069,9 +1262,11 @@ export class LocalInpaintService {
     if (aiTargets.length === 0 || options.engine === 'canvas-fast') {
       options.onProgress?.({
         message:
-          fastCount > 0
-            ? `Limpieza rápida completada (${fastCount} globos blancos/canvas).`
-            : 'Limpieza completada.',
+          skippedUnsafeIds.length > 0
+            ? `Limpieza terminada (${skippedUnsafeIds.length} globo(s) omitido(s) por falta de máscara segura).`
+            : fastCount > 0
+              ? `Limpieza rápida completada (${fastCount} globos blancos/canvas).`
+              : 'Limpieza completada.',
         percent: 98,
       });
       return {
@@ -1079,6 +1274,7 @@ export class LocalInpaintService {
         aiCount: 0,
         fastCount,
         usedFallback: false,
+        skippedUnsafeIds,
       };
     }
 
@@ -1134,6 +1330,7 @@ export class LocalInpaintService {
         aiCount: aiTargets.length,
         fastCount,
         usedFallback: false,
+        skippedUnsafeIds,
       };
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : 'Error ONNX';
@@ -1163,6 +1360,7 @@ export class LocalInpaintService {
         aiCount: 0,
         fastCount: fastCount + aiTargets.length,
         usedFallback: true,
+        skippedUnsafeIds,
       };
     }
   }

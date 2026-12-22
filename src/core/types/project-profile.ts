@@ -126,6 +126,8 @@ export interface MangaBubble {
   ocrStatus?: 'ok' | 'uncertain' | 'approved';
   /** Short human-readable reason why local OCR flagged this bubble as uncertain */
   ocrUncertainReason?: string;
+  /** Tight per-line text bounding boxes (page coordinates) detected by PP-OCR for frame-safe inpainting masks */
+  ocrLineBoxes?: BoundingBox[];
   styleOverride?: Partial<Omit<RoleStyleRule, 'role' | 'label' | 'font'>> & {
     font?: Partial<FontSourcePreference>;
   };

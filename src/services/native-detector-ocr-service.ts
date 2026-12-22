@@ -29,6 +29,8 @@ export interface NativeRapidOcrResult {
   text: string;
   confidence: number;
   isWatermark: boolean;
+  /** Tight per-line text bounding boxes in full-page coordinates */
+  lineBoxes?: BoundingBox[];
 }
 
 export interface AutoDetectRegionResult {
@@ -40,6 +42,8 @@ export interface AutoDetectRegionResult {
   ocrConfidence: number;
   ocrStatus: 'ok' | 'uncertain';
   ocrUncertainReason?: string;
+  /** Tight per-line text bounding boxes in full-page coordinates */
+  ocrLineBoxes?: BoundingBox[];
   detectedClass: 'bubble' | 'text_bubble' | 'text_free';
 }
 
@@ -276,7 +280,7 @@ function refineRoleFromOcrText(role: TextRole, text: string): TextRole {
 function extractCropRgbaForRapidOcr(
   image: HTMLImageElement,
   bbox: BoundingBox,
-): { width: number; height: number; rgba: Uint8Array } | null {
+): { sx: number; sy: number; width: number; height: number; rgba: Uint8Array } | null {
   const imgW = image.naturalWidth || image.width;
   const imgH = image.naturalHeight || image.height;
   // Validated margin (cropPad=8px) — cut letter CER by ~70% on English DEV (01-03) and VAL (04)
@@ -296,7 +300,67 @@ function extractCropRgbaForRapidOcr(
   const data = ctx.getImageData(0, 0, sw, sh).data;
   const copy = new Uint8Array(data.byteLength);
   copy.set(data);
-  return { width: sw, height: sh, rgba: copy };
+  return { sx, sy, width: sw, height: sh, rgba: copy };
+}
+
+function mapCropLineBoxesToPage(
+  cropBoxes: Array<{ x: number; y: number; width: number; height: number }> | undefined,
+  offsetX: number,
+  offsetY: number,
+): BoundingBox[] {
+  if (!Array.isArray(cropBoxes) || cropBoxes.length === 0) return [];
+  return cropBoxes.map((lb) => ({
+    x: offsetX + lb.x,
+    y: offsetY + lb.y,
+    width: lb.width,
+    height: lb.height,
+  }));
+}
+
+/**
+ * Fast PP-OCR line-box-only detector (~20 ms/bubble, no recognition step) used on demand
+ * by the AI cleaner when a bubble has no cached `ocrLineBoxes` yet (e.g. imported layout JSON).
+ */
+export async function detectTextLinesForBubblesNative(
+  image: HTMLImageElement,
+  bubbles: MangaBubble[],
+): Promise<Map<string, BoundingBox[]>> {
+  const out = new Map<string, BoundingBox[]>();
+  const bridge = typeof window !== 'undefined' ? window.mangaTyperDesktop : undefined;
+  if (!bridge?.runNativeTextLineDetect || bubbles.length === 0) {
+    return out;
+  }
+
+  const crops: Array<{ id: string; width: number; height: number; rgba: Uint8Array }> = [];
+  const offsets = new Map<string, { sx: number; sy: number }>();
+
+  for (const b of bubbles) {
+    const extracted = extractCropRgbaForRapidOcr(image, b.bbox);
+    if (!extracted) continue;
+    crops.push({
+      id: b.id,
+      width: extracted.width,
+      height: extracted.height,
+      rgba: extracted.rgba,
+    });
+    offsets.set(b.id, { sx: extracted.sx, sy: extracted.sy });
+  }
+  if (crops.length === 0) return out;
+
+  try {
+    const results = await bridge.runNativeTextLineDetect({ crops });
+    for (const r of results) {
+      const off = offsets.get(r.id);
+      if (!off) continue;
+      const mapped = mapCropLineBoxesToPage(r.lineBoxes, off.sx, off.sy);
+      if (mapped.length > 0) {
+        out.set(r.id, mapped);
+      }
+    }
+  } catch {
+    // Non-fatal: caller falls back to smart stroke mask or safe-skip
+  }
+  return out;
 }
 
 export async function runNativeRapidOcrForBubbles(
@@ -311,6 +375,7 @@ export async function runNativeRapidOcrForBubbles(
   }
 
   const crops: Array<{ id: string; width: number; height: number; rgba: Uint8Array }> = [];
+  const offsets = new Map<string, { sx: number; sy: number }>();
   for (const b of bubbles) {
     const extracted = extractCropRgbaForRapidOcr(image, b.bbox);
     if (!extracted) continue;
@@ -320,14 +385,22 @@ export async function runNativeRapidOcrForBubbles(
       height: extracted.height,
       rgba: extracted.rgba,
     });
+    offsets.set(b.id, { sx: extracted.sx, sy: extracted.sy });
   }
   if (crops.length === 0) return [];
 
   const unsubscribe = bridge.onNativeDetectProgress?.((p) => onProgress?.(p));
   try {
-    return await bridge.runNativeRapidOcr({
+    const raw = await bridge.runNativeRapidOcr({
       lang: sourceLang,
       crops,
+    });
+    return raw.map((r) => {
+      const off = offsets.get(r.id);
+      return {
+        ...r,
+        lineBoxes: off ? mapCropLineBoxesToPage(r.lineBoxes, off.sx, off.sy) : undefined,
+      };
     });
   } finally {
     unsubscribe?.();
@@ -419,6 +492,7 @@ export async function autoDetectAndReadPageNative(
 
   // Run RapidOCR across all detected candidates
   const ocrCrops: Array<{ id: string; width: number; height: number; rgba: Uint8Array }> = [];
+  const cropOffsets = new Map<string, { sx: number; sy: number }>();
   for (const c of candidates) {
     const extracted = extractCropRgbaForRapidOcr(image, c.det.bbox);
     if (extracted) {
@@ -428,6 +502,7 @@ export async function autoDetectAndReadPageNative(
         height: extracted.height,
         rgba: extracted.rgba,
       });
+      cropOffsets.set(c.tempId, { sx: extracted.sx, sy: extracted.sy });
     }
   }
 
@@ -473,6 +548,11 @@ export async function autoDetectAndReadPageNative(
       sourceLang,
     });
 
+    const cropOff = cropOffsets.get(c.tempId);
+    const ocrLineBoxes = cropOff
+      ? mapCropLineBoxesToPage(ocr?.lineBoxes, cropOff.sx, cropOff.sy)
+      : undefined;
+
     finalRegions.push({
       bbox: c.det.bbox,
       shape: c.shape,
@@ -482,6 +562,7 @@ export async function autoDetectAndReadPageNative(
       ocrConfidence: rawOcrConf,
       ocrStatus: quality.status,
       ocrUncertainReason: quality.reason,
+      ocrLineBoxes: ocrLineBoxes && ocrLineBoxes.length > 0 ? ocrLineBoxes : undefined,
       detectedClass: c.det.label,
     });
   }

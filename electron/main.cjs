@@ -401,6 +401,19 @@ ipcMain.handle('manga-typer:rapid-ocr', async (_event, payload) => {
   return nativeDetectorOcr.runNativeRapidOcrBatch(app.getPath('userData'), payload, emitProgress);
 });
 
+ipcMain.handle('manga-typer:detect-text-lines', async (_event, payload) => {
+  const emitProgress = (message, percent) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('manga-typer:detect-progress', { message, percent });
+    }
+  };
+  return nativeDetectorOcr.runNativeTextLineDetectBatch(
+    app.getPath('userData'),
+    payload,
+    emitProgress,
+  );
+});
+
 ipcMain.handle('manga-typer:inpaint-run', async (_event, payload) => {
   const { model, jobs } = payload || {};
   const emitProgress = (message, percent) => {

@@ -212,6 +212,7 @@ export interface SingleBubbleAutoOcrResult {
   ocrConfidence?: number;
   ocrStatus?: 'ok' | 'uncertain' | 'approved';
   ocrUncertainReason?: string;
+  ocrLineBoxes?: BoundingBox[];
 }
 
 export interface IOcrProvider {
@@ -546,17 +547,20 @@ export class LocalOnnxInpaintProvider implements IInpaintProvider {
   private readonly smartSkipWhite: boolean;
   private readonly maskPaddingPx: number;
   private readonly maskMode: CleanerMaskMode;
+  private readonly onSkippedUnsafe?: (ids: string[]) => void;
 
   constructor(
     engine: LocalCleanerEngine,
     smartSkipWhite: boolean,
     maskPaddingPx = 10,
     maskMode: CleanerMaskMode = 'text-smart',
+    onSkippedUnsafe?: (ids: string[]) => void,
   ) {
     this.engine = engine;
     this.smartSkipWhite = smartSkipWhite;
     this.maskPaddingPx = maskPaddingPx;
     this.maskMode = maskMode;
+    this.onSkippedUnsafe = onSkippedUnsafe;
     this.name =
       engine === 'lama-manga-fp16'
         ? 'LaMa-Manga FP16 Local'
@@ -584,6 +588,7 @@ export class LocalOnnxInpaintProvider implements IInpaintProvider {
           percent: p.percent,
         }),
     });
+    this.onSkippedUnsafe?.(result.skippedUnsafeIds);
     return result.dataUrl;
   }
 }
@@ -827,9 +832,14 @@ export class AIPipelineOrchestrator {
   /** Strict FIFO concurrency=1 queue for Auto-OCR on draw (avoids stacking Free Endpoint calls) */
   private autoOcrTail: Promise<void> = Promise.resolve();
   private pendingAutoOcrCount = 0;
+  private lastSkippedUnsafeIds: string[] = [];
 
   constructor(config: AIPipelineConfig = createDefaultAIConfig()) {
     this.config = { ...config };
+  }
+
+  getLastSkippedUnsafeBubbleIds(): string[] {
+    return [...this.lastSkippedUnsafeIds];
   }
 
   getPendingAutoOcrCount(): number {
@@ -958,6 +968,9 @@ export class AIPipelineOrchestrator {
       this.config.cleanerSmartSkipWhite,
       this.config.cleanerMaskPaddingPx,
       this.config.cleanerMaskMode,
+      (skippedIds) => {
+        this.lastSkippedUnsafeIds = skippedIds;
+      },
     );
   }
 
@@ -1111,6 +1124,7 @@ export class AIPipelineOrchestrator {
         ocrConfidence: ocrConf,
         ocrStatus: quality.status,
         ocrUncertainReason: quality.reason,
+        ocrLineBoxes: r?.lineBoxes && r.lineBoxes.length > 0 ? r.lineBoxes : undefined,
       };
     }
 
@@ -1165,6 +1179,7 @@ export class AIPipelineOrchestrator {
       ocrConfidence: r.ocrConfidence,
       ocrStatus: r.ocrStatus,
       ocrUncertainReason: r.ocrUncertainReason,
+      ocrLineBoxes: r.ocrLineBoxes,
       visible: true,
     }));
     return { bubbles, skippedWatermarks };
@@ -1259,6 +1274,8 @@ export class AIPipelineOrchestrator {
           ocrConfidence: ocrConf,
           ocrStatus: b.ocrStatus === 'approved' ? 'approved' : quality.status,
           ocrUncertainReason: b.ocrStatus === 'approved' ? undefined : quality.reason,
+          ocrLineBoxes:
+            r?.lineBoxes && r.lineBoxes.length > 0 ? r.lineBoxes : b.ocrLineBoxes,
         };
       });
     }
@@ -1345,6 +1362,7 @@ export class AIPipelineOrchestrator {
     bubbles: MangaBubble[],
     onProgress?: (event: PipelineProgressEvent) => void,
   ): Promise<string> {
+    this.lastSkippedUnsafeIds = [];
     const provider = this.getInpaintProvider();
     // Keep unapproved 1–2 char low-confidence SFX out of automatic page cleaning until user approves them
     const eligibleBubbles = bubbles.filter((b) => !shouldSkipBubbleInPageInpaint(b));
@@ -1357,6 +1375,7 @@ export class AIPipelineOrchestrator {
     bubble: MangaBubble,
     onProgress?: (event: PipelineProgressEvent) => void,
   ): Promise<string> {
+    this.lastSkippedUnsafeIds = [];
     if (this.config.mode === 'backend-server') {
       const provider = new BackendInpaintProvider(this.config.serverUrl);
       return provider.inpaintRegions(existingInpaintedImage ?? imageElement, [bubble], onProgress);
@@ -1374,6 +1393,7 @@ export class AIPipelineOrchestrator {
           percent: p.percent,
         }),
     });
+    this.lastSkippedUnsafeIds = result.skippedUnsafeIds;
     return result.dataUrl;
   }
 
