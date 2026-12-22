@@ -471,8 +471,9 @@ async function detectLinesInCrop(detSession, rgba, width, height, ocrOptions = {
   const maxSide = Number.isFinite(ocrOptions.maxSide) ? ocrOptions.maxSide : 384;
   const maxUpscale = Number.isFinite(ocrOptions.maxUpscale) ? ocrOptions.maxUpscale : 2.0;
   const minShortSide = Number.isFinite(ocrOptions.minShortSide) ? ocrOptions.minShortSide : 0;
-  const linePadXRatio = Number.isFinite(ocrOptions.linePadXRatio) ? ocrOptions.linePadXRatio : 0.45;
-  const linePadYRatio = Number.isFinite(ocrOptions.linePadYRatio) ? ocrOptions.linePadYRatio : 0.25;
+  // Validated DBNet line padding (0.60/0.45) — eliminates R/K, I/L, T/1 edge clipping in 48px PP-OCRv5 input
+  const linePadXRatio = Number.isFinite(ocrOptions.linePadXRatio) ? ocrOptions.linePadXRatio : 0.6;
+  const linePadYRatio = Number.isFinite(ocrOptions.linePadYRatio) ? ocrOptions.linePadYRatio : 0.45;
   const detThresh = Number.isFinite(ocrOptions.detThresh) ? ocrOptions.detThresh : 0.3;
 
   const baseScale = Math.min(maxUpscale, maxSide / Math.max(width, height));

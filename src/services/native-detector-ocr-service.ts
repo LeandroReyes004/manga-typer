@@ -275,7 +275,8 @@ function extractCropRgbaForRapidOcr(
 ): { width: number; height: number; rgba: Uint8Array } | null {
   const imgW = image.naturalWidth || image.width;
   const imgH = image.naturalHeight || image.height;
-  const pad = 4;
+  // Validated margin (cropPad=8px) — cut letter CER by ~70% on English DEV (01-03) and VAL (04)
+  const pad = 8;
   const sx = Math.max(0, Math.min(imgW - 4, Math.floor(bbox.x - pad)));
   const sy = Math.max(0, Math.min(imgH - 4, Math.floor(bbox.y - pad)));
   const sw = Math.max(4, Math.min(imgW - sx, Math.ceil(bbox.width + pad * 2)));

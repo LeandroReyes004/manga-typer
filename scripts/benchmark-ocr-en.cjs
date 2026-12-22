@@ -20,6 +20,9 @@ const path = require('node:path');
 const { performance } = require('node:perf_hooks');
 const nativeDetectorOcr = require('../electron/native-detector-ocr.cjs');
 
+// Prevent Electron from quitting automatically when our hidden decoder BrowserWindow closes
+app.on('window-all-closed', (e) => e.preventDefault());
+
 function parseArgs(argv) {
   const args = {
     dir: 'C:\\pst\\ocr-pruebas',
@@ -181,9 +184,49 @@ function loadDataset(dirPath, explicitLayout, valCountArg) {
   return { layoutFiles, allPages, devPages, valPages };
 }
 
-async function decodePageRgba(win, imagePath) {
-  const buf = fs.readFileSync(imagePath);
-  const ext = path.extname(imagePath).toLowerCase();
+function countSpecificConfusions(expected, actual) {
+  const a = normalizeText(expected);
+  const b = normalizeText(actual);
+  // Align strings with simple DP backtrace to count exact R<->K, I<->L, T<->1 substitutions
+  const m = a.length;
+  const n = b.length;
+  const dp = Array.from({ length: m + 1 }, () => new Int32Array(n + 1));
+  for (let i = 0; i <= m; i += 1) dp[i][0] = i;
+  for (let j = 0; j <= n; j += 1) dp[0][j] = j;
+  for (let i = 1; i <= m; i += 1) {
+    for (let j = 1; j <= n; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+    }
+  }
+  let rk = 0;
+  let il = 0;
+  let t1 = 0;
+  let i = m;
+  let j = n;
+  while (i > 0 && j > 0) {
+    const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+    if (dp[i][j] === dp[i - 1][j - 1] + cost) {
+      if (cost === 1) {
+        const pair = [a[i - 1], b[j - 1]].sort().join('');
+        if (pair === 'kr') rk += 1;
+        else if (pair === 'il' || pair === '1i' || pair === '1l') il += 1;
+        else if (pair === '1t') t1 += 1;
+      }
+      i -= 1;
+      j -= 1;
+    } else if (dp[i][j] === dp[i - 1][j] + 1) {
+      i -= 1;
+    } else {
+      j -= 1;
+    }
+  }
+  return { rk, il, t1 };
+}
+
+async function decodeCropsForPage(win, page, cropPad) {
+  const buf = fs.readFileSync(page.imagePath);
+  const ext = path.extname(page.imagePath).toLowerCase();
   const mime =
     ext === '.png'
       ? 'image/png'
@@ -193,6 +236,14 @@ async function decodePageRgba(win, imagePath) {
           ? 'image/bmp'
           : 'image/jpeg';
   const dataUrl = `data:${mime};base64,${buf.toString('base64')}`;
+
+  const cropSpecs = page.items.map((it) => ({
+    id: it.id,
+    bbox: it.bbox,
+    layoutImageWidth: it.layoutImageWidth,
+    layoutImageHeight: it.layoutImageHeight,
+  }));
+
   const res = await win.webContents.executeJavaScript(`
     (async () => {
       const img = new Image();
@@ -201,47 +252,55 @@ async function decodePageRgba(win, imagePath) {
         img.onload = resolve;
         img.onerror = () => reject(new Error('Error decodificando imagen'));
       });
-      const w = img.naturalWidth;
-      const h = img.naturalHeight;
+      const imgW = img.naturalWidth;
+      const imgH = img.naturalHeight;
+      const cropPad = ${Number(cropPad)};
+      const specs = ${JSON.stringify(cropSpecs)};
       const c = document.createElement('canvas');
-      c.width = w;
-      c.height = h;
       const ctx = c.getContext('2d', { willReadFrequently: true });
-      ctx.drawImage(img, 0, 0);
-      const rgba = ctx.getImageData(0, 0, w, h).data;
-      return { width: w, height: h, rgba: Array.from(rgba) };
+      const out = [];
+      for (const item of specs) {
+        const sxScale =
+          item.layoutImageWidth > 0 && Math.abs(imgW / item.layoutImageWidth - 1) > 0.005
+            ? imgW / item.layoutImageWidth
+            : 1;
+        const syScale =
+          item.layoutImageHeight > 0 && Math.abs(imgH / item.layoutImageHeight - 1) > 0.005
+            ? imgH / item.layoutImageHeight
+            : 1;
+        const bx = item.bbox.x * sxScale;
+        const by = item.bbox.y * syScale;
+        const bw = item.bbox.width * sxScale;
+        const bh = item.bbox.height * syScale;
+        const sx = Math.max(0, Math.min(imgW - 4, Math.floor(bx - cropPad)));
+        const sy = Math.max(0, Math.min(imgH - 4, Math.floor(by - cropPad)));
+        const sw = Math.max(4, Math.min(imgW - sx, Math.ceil(bw + cropPad * 2)));
+        const sh = Math.max(4, Math.min(imgH - sy, Math.ceil(bh + cropPad * 2)));
+        c.width = sw;
+        c.height = sh;
+        ctx.clearRect(0, 0, sw, sh);
+        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+        const bytes = ctx.getImageData(0, 0, sw, sh).data;
+        let bin = '';
+        const chunk = 0x8000;
+        for (let k = 0; k < bytes.length; k += chunk) {
+          bin += String.fromCharCode.apply(null, bytes.subarray(k, k + chunk));
+        }
+        out.push({ id: item.id, width: sw, height: sh, rgbaB64: btoa(bin) });
+      }
+      return out;
     })();
   `);
-  return { width: res.width, height: res.height, rgba: Uint8Array.from(res.rgba) };
-}
 
-function cropFromPageRgba(pageImg, item, cropPad) {
-  const { width: imgW, height: imgH, rgba } = pageImg;
-  const sxScale =
-    item.layoutImageWidth > 0 && Math.abs(imgW / item.layoutImageWidth - 1) > 0.005
-      ? imgW / item.layoutImageWidth
-      : 1;
-  const syScale =
-    item.layoutImageHeight > 0 && Math.abs(imgH / item.layoutImageHeight - 1) > 0.005
-      ? imgH / item.layoutImageHeight
-      : 1;
-
-  const bx = item.bbox.x * sxScale;
-  const by = item.bbox.y * syScale;
-  const bw = item.bbox.width * sxScale;
-  const bh = item.bbox.height * syScale;
-
-  const sx = Math.max(0, Math.min(imgW - 4, Math.floor(bx - cropPad)));
-  const sy = Math.max(0, Math.min(imgH - 4, Math.floor(by - cropPad)));
-  const sw = Math.max(4, Math.min(imgW - sx, Math.ceil(bw + cropPad * 2)));
-  const sh = Math.max(4, Math.min(imgH - sy, Math.ceil(bh + cropPad * 2)));
-
-  const out = new Uint8Array(sw * sh * 4);
-  for (let row = 0; row < sh; row += 1) {
-    const srcOff = ((sy + row) * imgW + sx) * 4;
-    out.set(rgba.subarray(srcOff, srcOff + sw * 4), row * sw * 4);
-  }
-  return { id: item.id, width: sw, height: sh, rgba: out };
+  return res.map((r) => {
+    const rawBuf = Buffer.from(r.rgbaB64, 'base64');
+    return {
+      id: r.id,
+      width: r.width,
+      height: r.height,
+      rgba: new Uint8Array(rawBuf.buffer, rawBuf.byteOffset, rawBuf.byteLength),
+    };
+  });
 }
 
 function hasEnglishTextAnomaly(text) {
@@ -256,13 +315,29 @@ function hasEnglishTextAnomaly(text) {
   return false;
 }
 
-async function evaluateConfig(userDataPath, decodedPages, lang, cfg) {
-  const crops = [];
-  const itemMeta = new Map();
+async function evaluateConfig(userDataPath, win, pages, cropCache, lang, cfg) {
+  const padKey = String(cfg.cropPad);
+  let baseCrops = cropCache.get(padKey);
+  if (!baseCrops) {
+    baseCrops = [];
+    for (const page of pages) {
+      const pageCrops = await decodeCropsForPage(win, page, cfg.cropPad);
+      baseCrops.push(...pageCrops);
+    }
+    cropCache.set(padKey, baseCrops);
+  }
 
-  for (const page of decodedPages) {
+  // Fresh shallow copies without `_cachedLines` so each experiment re-runs line detection cleanly
+  const crops = baseCrops.map((c) => ({
+    id: c.id,
+    width: c.width,
+    height: c.height,
+    rgba: c.rgba,
+  }));
+
+  const itemMeta = new Map();
+  for (const page of pages) {
     for (const item of page.items) {
-      crops.push(cropFromPageRgba(page.decoded, item, cfg.cropPad));
       itemMeta.set(item.id, item);
     }
   }
@@ -290,6 +365,9 @@ async function evaluateConfig(userDataPath, decodedPages, lang, cfg) {
   let totalEditDist = 0;
   let totalRefChars = 0;
   let emptyCount = 0;
+  let rkTotal = 0;
+  let ilTotal = 0;
+  let t1Total = 0;
   const rows = [];
 
   for (const res of ocrResults) {
@@ -300,6 +378,7 @@ async function evaluateConfig(userDataPath, decodedPages, lang, cfg) {
     const dist = levenshtein(expectedNorm, actualNorm);
     const refLen = Math.max(1, expectedNorm.length);
     const cer = dist / refLen;
+    const conf = countSpecificConfusions(meta.expectedText, res.text || '');
 
     if (expectedNorm === actualNorm) exactNorm += 1;
     if (meta.expectedText.trim() === String(res.text || '').trim()) exactStrict += 1;
@@ -307,6 +386,9 @@ async function evaluateConfig(userDataPath, decodedPages, lang, cfg) {
 
     totalEditDist += dist;
     totalRefChars += refLen;
+    rkTotal += conf.rk;
+    ilTotal += conf.il;
+    t1Total += conf.t1;
 
     rows.push({
       id: res.id,
@@ -318,6 +400,7 @@ async function evaluateConfig(userDataPath, decodedPages, lang, cfg) {
       cer,
       exact: expectedNorm === actualNorm,
       anomaly: hasEnglishTextAnomaly(res.text || ''),
+      confusions: conf,
     });
   }
 
@@ -335,6 +418,9 @@ async function evaluateConfig(userDataPath, decodedPages, lang, cfg) {
     totalEditDist,
     totalRefChars,
     emptyCount,
+    rkTotal,
+    ilTotal,
+    t1Total,
     elapsedMs,
     msPerBubble: totalBubbles > 0 ? elapsedMs / totalBubbles : 0,
     rows,
@@ -395,12 +481,7 @@ app.whenReady().then(async () => {
     await win.loadURL('about:blank');
 
     const targetPages = args.mode === 'validate' ? dataset.valPages : dataset.devPages;
-    const decodedPages = [];
-    for (const p of targetPages) {
-      const decoded = await decodePageRgba(win, p.imagePath);
-      decodedPages.push({ ...p, decoded });
-    }
-    win.destroy();
+    const cropCache = new Map();
 
     const baselineCfg = {
       name: 'Baseline actual (384, pad=4)',
@@ -413,20 +494,21 @@ app.whenReady().then(async () => {
     };
 
     if (args.mode === 'baseline') {
-      const res = await evaluateConfig(userDataPath, decodedPages, args.lang, baselineCfg);
+      const res = await evaluateConfig(userDataPath, win, targetPages, cropCache, args.lang, baselineCfg);
       console.log('\n=== LÍNEA BASE RAPIDOCR ACTUAL (DEV) ===');
       console.log(`Globos exactos (normalizado): ${res.exactNorm}/${res.totalBubbles} (${(res.exactRate * 100).toFixed(1)}%)`);
       console.log(`Globos exactos (estricto):    ${res.exactStrict}/${res.totalBubbles}`);
       console.log(`Error por carácter (CER):     ${(res.cer * 100).toFixed(2)}% (${res.totalEditDist} ediciones / ${res.totalRefChars} chars)`);
+      console.log(`Confusiones específicas:      R↔K=${res.rkTotal} | I↔L/1=${res.ilTotal} | T↔1=${res.t1Total}`);
       console.log(`Lecturas vacías:              ${res.emptyCount}`);
       console.log(`Tiempo total:                 ${Math.round(res.elapsedMs)} ms (${Math.round(res.msPerBubble)} ms/globo)`);
 
-      const worst = [...res.rows].filter((r) => !r.exact).sort((a, b) => b.cer - a.cer).slice(0, 12);
+      const worst = [...res.rows].filter((r) => !r.exact).sort((a, b) => b.cer - a.cer);
       if (worst.length > 0) {
-        console.log('\n=== PEORES LECTURAS EN LÍNEA BASE ===');
+        console.log(`\n=== LECTURAS CON ERRORES (${worst.length}/${res.totalBubbles}) ===`);
         for (const w of worst) {
           console.log(
-            `- ${w.id} [${w.role}] conf=${w.confidence.toFixed(2)} CER=${(w.cer * 100).toFixed(0)}%`,
+            `- ${w.id} [${w.role}] conf=${w.confidence.toFixed(2)} CER=${(w.cer * 100).toFixed(0)}% (R/K:${w.confusions.rk} I/L:${w.confusions.il} T/1:${w.confusions.t1})`,
           );
           console.log(`    Esperado: "${w.expected}"`);
           console.log(`    Leído:    "${w.actual}"`);
@@ -448,13 +530,13 @@ app.whenReady().then(async () => {
       ];
 
       console.log('\n=== COMPARATIVA DE EXPERIMENTOS AISLADOS (SOLO DEV) ===');
-      console.log('| Configuración | Exactos | CER (%) | Vacíos | Tiempo (ms) | ms/globo |');
-      console.log('| :--- | :---: | :---: | :---: | :---: | :---: |');
+      console.log('| Configuración | Exactos | CER (%) | R/K · I/L · T/1 | Vacíos | Tiempo (ms) | ms/globo |');
+      console.log('| :--- | :---: | :---: | :---: | :---: | :---: | :---: |');
 
       for (const cfg of configs) {
-        const res = await evaluateConfig(userDataPath, decodedPages, args.lang, cfg);
+        const res = await evaluateConfig(userDataPath, win, targetPages, cropCache, args.lang, cfg);
         console.log(
-          `| ${res.name} | ${res.exactNorm}/${res.totalBubbles} (${(res.exactRate * 100).toFixed(1)}%) | ${(res.cer * 100).toFixed(2)}% | ${res.emptyCount} | ${Math.round(res.elapsedMs)} | ${Math.round(res.msPerBubble)} |`,
+          `| ${res.name} | ${res.exactNorm}/${res.totalBubbles} (${(res.exactRate * 100).toFixed(1)}%) | ${(res.cer * 100).toFixed(2)}% | ${res.rkTotal} · ${res.ilTotal} · ${res.t1Total} | ${res.emptyCount} | ${Math.round(res.elapsedMs)} | ${Math.round(res.msPerBubble)} |`,
         );
       }
     } else if (args.mode === 'validate') {
@@ -467,14 +549,15 @@ app.whenReady().then(async () => {
         linePadX: args.linePadX,
         linePadY: args.linePadY,
       };
-      const baseVal = await evaluateConfig(userDataPath, decodedPages, args.lang, baselineCfg);
-      const winVal = await evaluateConfig(userDataPath, decodedPages, args.lang, customCfg);
+      const baseVal = await evaluateConfig(userDataPath, win, targetPages, cropCache, args.lang, baselineCfg);
+      const winVal = await evaluateConfig(userDataPath, win, targetPages, cropCache, args.lang, customCfg);
       console.log('\n=== VALIDACIÓN FINAL (PÁGINAS RESERVADAS VAL) ===');
-      console.log(`Baseline: Exactos ${baseVal.exactNorm}/${baseVal.totalBubbles} (${(baseVal.exactRate * 100).toFixed(1)}%) | CER ${(baseVal.cer * 100).toFixed(2)}% | ${Math.round(baseVal.elapsedMs)} ms`);
-      console.log(`Elegida:  Exactos ${winVal.exactNorm}/${winVal.totalBubbles} (${(winVal.exactRate * 100).toFixed(1)}%) | CER ${(winVal.cer * 100).toFixed(2)}% | ${Math.round(winVal.elapsedMs)} ms`);
+      console.log(`Baseline: Exactos ${baseVal.exactNorm}/${baseVal.totalBubbles} (${(baseVal.exactRate * 100).toFixed(1)}%) | CER ${(baseVal.cer * 100).toFixed(2)}% | R/K:${baseVal.rkTotal} I/L:${baseVal.ilTotal} T/1:${baseVal.t1Total} | ${Math.round(baseVal.elapsedMs)} ms`);
+      console.log(`Elegida:  Exactos ${winVal.exactNorm}/${winVal.totalBubbles} (${(winVal.exactRate * 100).toFixed(1)}%) | CER ${(winVal.cer * 100).toFixed(2)}% | R/K:${winVal.rkTotal} I/L:${winVal.ilTotal} T/1:${winVal.t1Total} | ${Math.round(winVal.elapsedMs)} ms`);
       printThresholdAnalysis(winVal.rows);
     }
 
+    win.destroy();
     await nativeDetectorOcr.releaseDetectorOcrSessions();
     app.exit(0);
   } catch (err) {
