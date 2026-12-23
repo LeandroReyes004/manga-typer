@@ -157,6 +157,14 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
+const VALID_BUBBLE_SHAPES = new Set([
+  'ellipse',
+  'rectangle',
+  'spiky',
+  'cloud',
+  'caption',
+]);
+
 function isValidBubble(raw: unknown): raw is MangaBubble {
   if (!isRecord(raw)) return false;
   if (typeof raw.id !== 'string' || !raw.id) return false;
@@ -164,9 +172,13 @@ function isValidBubble(raw: unknown): raw is MangaBubble {
   const { x, y, width, height } = raw.bbox;
   return (
     typeof x === 'number' &&
+    Number.isFinite(x) &&
     typeof y === 'number' &&
+    Number.isFinite(y) &&
     typeof width === 'number' &&
+    Number.isFinite(width) &&
     typeof height === 'number' &&
+    Number.isFinite(height) &&
     typeof raw.shape === 'string' &&
     typeof raw.role === 'string'
   );
@@ -276,8 +288,21 @@ function sanitizeBubbles(rawBubbles: unknown): MangaBubble[] {
   const out: MangaBubble[] = [];
   for (const b of rawBubbles) {
     if (isValidBubble(b)) {
+      const safeRotation =
+        typeof b.bbox.rotation === 'number' && Number.isFinite(b.bbox.rotation)
+          ? b.bbox.rotation
+          : undefined;
+      const safeShape = VALID_BUBBLE_SHAPES.has(b.shape) ? b.shape : 'ellipse';
       out.push({
         ...b,
+        shape: safeShape,
+        bbox: {
+          x: b.bbox.x,
+          y: b.bbox.y,
+          width: b.bbox.width,
+          height: b.bbox.height,
+          ...(safeRotation !== undefined ? { rotation: safeRotation } : {}),
+        },
         sourceText: typeof b.sourceText === 'string' ? b.sourceText : '',
         translatedText: typeof b.translatedText === 'string' ? b.translatedText : '',
       });
@@ -336,6 +361,14 @@ export function validateChapterProjectSession(raw: unknown): ProjectImportResult
                 : typeof p.inpaintedImageDataUrl === 'string'
                   ? p.inpaintedImageDataUrl
                   : null,
+            width:
+              typeof p.width === 'number' && Number.isFinite(p.width) && p.width > 0
+                ? p.width
+                : undefined,
+            height:
+              typeof p.height === 'number' && Number.isFinite(p.height) && p.height > 0
+                ? p.height
+                : undefined,
             balloons,
             layers,
             activeLayerId:
@@ -391,6 +424,14 @@ export function validateChapterProjectSession(raw: unknown): ProjectImportResult
     {
       inpaintedImage:
         typeof raw.inpaintedImageDataUrl === 'string' ? raw.inpaintedImageDataUrl : null,
+      width:
+        typeof raw.width === 'number' && Number.isFinite(raw.width) && raw.width > 0
+          ? raw.width
+          : undefined,
+      height:
+        typeof raw.height === 'number' && Number.isFinite(raw.height) && raw.height > 0
+          ? raw.height
+          : undefined,
       balloons: sanitizeBubbles(rawBubbles),
       layers: createDefaultLayers(brushStrokes),
       isSamplePage: Boolean(raw.isSamplePage),

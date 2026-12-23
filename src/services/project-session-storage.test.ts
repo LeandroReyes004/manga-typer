@@ -150,4 +150,88 @@ describe('project-session-storage brush, eyedropper & clone persistence', () => 
     );
     expect(brushLayer?.strokes?.map((s) => s.id)).toEqual(['ok-white']);
   });
+
+  it('preserves bubble position, size, rotation, shape and page dimensions across reopen / .mtyper.json round-trip', () => {
+    const page1 = createChapterPage('01.png', TINY_PNG_DATA_URL, {
+      width: 960,
+      height: 1360,
+      balloons: [
+        {
+          id: 'b-rot-neg',
+          bbox: { x: -8, y: 120, width: 210, height: 115, rotation: -18 },
+          shape: 'spiky',
+          role: 'shout',
+          sourceText: 'NO!',
+          translatedText: '¡NO!',
+        },
+        {
+          id: 'b-rot-pos',
+          bbox: { x: 420, y: 640, width: 185, height: 95, rotation: 24 },
+          shape: 'cloud',
+          role: 'thought',
+          sourceText: 'Hmm...',
+          translatedText: 'Mmm...',
+        },
+      ],
+    });
+    const page2 = createChapterPage('02.png', TINY_PNG_DATA_URL, {
+      width: 800,
+      height: 2400,
+      balloons: [
+        {
+          id: 'b-caption',
+          bbox: { x: 60, y: 80, width: 300, height: 110, rotation: 0 },
+          shape: 'caption',
+          role: 'narration',
+          sourceText: 'Later...',
+          translatedText: 'Más tarde...',
+        },
+      ],
+    });
+
+    const session: ChapterProjectSession = {
+      version: 2,
+      savedAt: '2026-12-23T12:00:00.000Z',
+      profileId: 'shonen-action',
+      activePageIndex: 0,
+      pages: [page1, page2],
+    };
+
+    const validated = validateChapterProjectSession(JSON.parse(JSON.stringify(session)));
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+
+    // Inactive page 2 MUST keep width & height so coordinate export works immediately after reopen
+    expect(validated.session.pages[0].width).toBe(960);
+    expect(validated.session.pages[0].height).toBe(1360);
+    expect(validated.session.pages[1].width).toBe(800);
+    expect(validated.session.pages[1].height).toBe(2400);
+
+    expect(validated.session.pages[0].balloons[0].bbox).toEqual({
+      x: -8,
+      y: 120,
+      width: 210,
+      height: 115,
+      rotation: -18,
+    });
+    expect(validated.session.pages[0].balloons[0].shape).toBe('spiky');
+
+    expect(validated.session.pages[0].balloons[1].bbox).toEqual({
+      x: 420,
+      y: 640,
+      width: 185,
+      height: 95,
+      rotation: 24,
+    });
+    expect(validated.session.pages[0].balloons[1].shape).toBe('cloud');
+
+    expect(validated.session.pages[1].balloons[0].bbox).toEqual({
+      x: 60,
+      y: 80,
+      width: 300,
+      height: 110,
+      rotation: 0,
+    });
+    expect(validated.session.pages[1].balloons[0].shape).toBe('caption');
+  });
 });
