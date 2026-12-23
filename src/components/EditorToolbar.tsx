@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Archive,
@@ -201,7 +202,15 @@ export function EditorToolbar({
   sessionSavedAt,
 }: EditorToolbarProps) {
   const [openMenu, setOpenMenu] = useState<OpenMenuKey>(null);
+  const [menuStyle, setMenuStyle] = useState<{
+    top: number;
+    left: number;
+    maxHeight: number;
+    width: number;
+  } | null>(null);
   const headerRef = useRef<HTMLElement | null>(null);
+  const portalMenuRef = useRef<HTMLDivElement | null>(null);
+  const activeTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   // Hidden file inputs kept mounted outside dropdowns so triggers always fire reliably
   const replaceImagesInputRef = useRef<HTMLInputElement | null>(null);
@@ -212,14 +221,71 @@ export function EditorToolbar({
   const isRunning = pipelineProgress !== null;
   const isBusy = isRunning || isBatchReadingChapter || isBatchCleaningChapter;
 
-  const toggleMenu = (key: Exclude<OpenMenuKey, null>) => {
-    setOpenMenu((curr) => (curr === key ? null : key));
+  const MENU_CONFIG: Record<
+    Exclude<OpenMenuKey, null>,
+    { width: number; align: 'left' | 'right' }
+  > = {
+    file: { width: 264, align: 'left' },
+    profile: { width: 276, align: 'left' },
+    share: { width: 264, align: 'left' },
+    read: { width: 276, align: 'right' },
+    clean: { width: 276, align: 'right' },
+    translate: { width: 312, align: 'right' },
+    export: { width: 264, align: 'right' },
   };
+
+  const computePortalMenuPosition = useCallback((key: Exclude<OpenMenuKey, null>) => {
+    const trigger = activeTriggerRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    const cfg = MENU_CONFIG[key];
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const width = Math.min(cfg.width, Math.max(200, vw - 16));
+    const rawLeft = cfg.align === 'left' ? rect.left : rect.right - width;
+    const left = Math.round(Math.max(8, Math.min(rawLeft, vw - width - 8)));
+    const top = Math.round(Math.min(rect.bottom + 6, Math.max(8, vh - 140)));
+    const maxHeight = Math.max(120, Math.round(vh - top - 12));
+    setMenuStyle({ top, left, maxHeight, width });
+  }, []);
+
+  const toggleMenu = (
+    key: Exclude<OpenMenuKey, null>,
+    triggerEl: HTMLButtonElement | null,
+  ) => {
+    setOpenMenu((curr) => {
+      if (curr === key) {
+        activeTriggerRef.current = null;
+        setMenuStyle(null);
+        return null;
+      }
+      activeTriggerRef.current = triggerEl;
+      return key;
+    });
+  };
+
+  useLayoutEffect(() => {
+    if (!openMenu) {
+      setMenuStyle(null);
+      return;
+    }
+    computePortalMenuPosition(openMenu);
+    const onReposition = () => computePortalMenuPosition(openMenu);
+    window.addEventListener('resize', onReposition);
+    window.addEventListener('scroll', onReposition, true);
+    return () => {
+      window.removeEventListener('resize', onReposition);
+      window.removeEventListener('scroll', onReposition, true);
+    };
+  }, [openMenu, computePortalMenuPosition]);
 
   useEffect(() => {
     if (!openMenu) return;
     const onOutsideClick = (e: MouseEvent) => {
-      if (headerRef.current && !headerRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      const inHeader = Boolean(headerRef.current?.contains(target));
+      const inPortal = Boolean(portalMenuRef.current?.contains(target));
+      if (!inHeader && !inPortal) {
         setOpenMenu(null);
       }
     };
@@ -237,7 +303,7 @@ export function EditorToolbar({
   }, [openMenu]);
 
   return (
-    <div className="shrink-0 border-b border-zinc-800/90 bg-zinc-950/95 backdrop-blur">
+    <div className="relative z-30 shrink-0 border-b border-zinc-800/90 bg-zinc-950">
       {/* Hidden native file inputs */}
       <input
         ref={replaceImagesInputRef}
@@ -286,14 +352,14 @@ export function EditorToolbar({
         }}
       />
 
-      {/* Single-row Ordered Top Menu & Workflow Bar (optimized for 1366x768+) */}
+      {/* Ordered Top Menu & Workflow Bar (1 single row at 1366x768, gracefully wraps on smaller windows) */}
       <header
         ref={headerRef}
         data-testid="top-menu-bar"
-        className="flex h-11 flex-nowrap items-center justify-between gap-2 px-3"
+        className="flex min-h-11 flex-wrap items-center justify-between gap-x-2 gap-y-1 px-3 py-1"
       >
         {/* Left: Brand + Archivo / Perfil / Compartir + Compact Language */}
-        <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <div className="flex shrink-0 items-center gap-1.5 pr-1">
             <div className="flex h-7 w-7 items-center justify-center rounded-md bg-indigo-600 text-white shadow-sm shadow-indigo-950">
               <Wand2 className="h-4 w-4" />
@@ -312,7 +378,8 @@ export function EditorToolbar({
           <div className="relative shrink-0">
             <button
               type="button"
-              onClick={() => toggleMenu('file')}
+              data-menu-trigger="file"
+              onClick={(e) => toggleMenu('file', e.currentTarget)}
               aria-expanded={openMenu === 'file'}
               className={`flex items-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium transition ${
                 openMenu === 'file'
@@ -323,113 +390,14 @@ export function EditorToolbar({
               <span>Archivo</span>
               <ChevronDown className="h-3 w-3 opacity-70" />
             </button>
-
-            {openMenu === 'file' && (
-              <div className="absolute left-0 z-50 mt-1.5 w-64 rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 shadow-2xl">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    if (onOpenDesktopPicker) onOpenDesktopPicker();
-                    else replaceImagesInputRef.current?.click();
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-zinc-200 hover:bg-zinc-900"
-                >
-                  <ImagePlus className="h-3.5 w-3.5 text-indigo-400" />
-                  <span>Abrir imágenes (nuevo capítulo)...</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    if (onOpenDesktopAppendPicker) onOpenDesktopAppendPicker();
-                    else appendImagesInputRef.current?.click();
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-zinc-200 hover:bg-zinc-900"
-                >
-                  <Plus className="h-3.5 w-3.5 text-emerald-400" />
-                  <span>Añadir páginas al capítulo...</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onLoadSamplePage();
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-zinc-300 hover:bg-zinc-900"
-                >
-                  <Sparkles className="h-3.5 w-3.5 text-zinc-400" />
-                  <span>Cargar página Demo</span>
-                </button>
-
-                <div className="my-1.5 border-t border-zinc-800" />
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    importProjectInputRef.current?.click();
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-zinc-200 hover:bg-zinc-900"
-                >
-                  <FolderOpen className="h-3.5 w-3.5 text-amber-400" />
-                  <span>Abrir proyecto (.mtyper.json)...</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={pageCount === 0}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onExportProject();
-                  }}
-                  className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs text-zinc-200 hover:bg-zinc-900 disabled:opacity-45"
-                >
-                  <span className="flex items-center gap-2">
-                    <Save className="h-3.5 w-3.5 text-indigo-400" />
-                    <span>Guardar proyecto (.mtyper.json)</span>
-                  </span>
-                </button>
-                {sessionSavedAt && (
-                  <div className="px-2 py-0.5 text-[10px] text-zinc-500">
-                    Auto-guardado local: {sessionSavedAt}
-                  </div>
-                )}
-
-                <div className="my-1.5 border-t border-zinc-800" />
-
-                <button
-                  type="button"
-                  disabled={pageCount === 0}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onExportPng();
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-emerald-300 hover:bg-zinc-900 disabled:opacity-45"
-                >
-                  <Download className="h-3.5 w-3.5 text-emerald-400" />
-                  <span>Exportar página actual (PNG 2x)</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={isExportingZip || pageCount === 0}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onExportChapterZip();
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-emerald-300 hover:bg-zinc-900 disabled:opacity-45"
-                >
-                  <Archive className="h-3.5 w-3.5 text-emerald-400" />
-                  <span>Exportar capítulo completo (ZIP)</span>
-                </button>
-              </div>
-            )}
           </div>
 
           {/* Menu: Perfil */}
           <div className="relative shrink-0">
             <button
               type="button"
-              onClick={() => toggleMenu('profile')}
+              data-menu-trigger="profile"
+              onClick={(e) => toggleMenu('profile', e.currentTarget)}
               aria-expanded={openMenu === 'profile'}
               title={`Perfil activo: ${activeProfile.name} (${activeProfile.seriesTitle})`}
               className={`flex items-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium transition ${
@@ -444,61 +412,14 @@ export function EditorToolbar({
               </span>
               <ChevronDown className="h-3 w-3 opacity-70" />
             </button>
-
-            {openMenu === 'profile' && (
-              <div className="absolute left-0 z-50 mt-1.5 w-68 rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 shadow-2xl">
-                <div className="px-2 py-1 text-[10px] font-semibold tracking-wider text-zinc-500 uppercase">
-                  Perfil tipográfico activo
-                </div>
-                <div className="max-h-56 space-y-0.5 overflow-y-auto">
-                  {profiles.map((p) => {
-                    const isActive = p.id === activeProfile.id;
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => {
-                          onSelectProfile(p.id);
-                          setOpenMenu(null);
-                        }}
-                        className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition ${
-                          isActive
-                            ? 'bg-indigo-600/20 font-semibold text-indigo-100'
-                            : 'text-zinc-200 hover:bg-zinc-900'
-                        }`}
-                      >
-                        <span className="min-w-0 truncate">
-                          {p.name}{' '}
-                          <span className="text-[10px] font-normal text-zinc-400">
-                            ({p.seriesTitle})
-                          </span>
-                        </span>
-                        {isActive && <Check className="h-3.5 w-3.5 shrink-0 text-indigo-400" />}
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="my-1.5 border-t border-zinc-800" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onOpenNewProfileModal();
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium text-indigo-200 hover:bg-indigo-950/40"
-                >
-                  <UserCog className="h-3.5 w-3.5 text-indigo-400" />
-                  <span>Crear / editar perfiles, fuentes y glosario...</span>
-                </button>
-              </div>
-            )}
           </div>
 
           {/* Menu: Compartir (sin Ajustes IA y claves — ya está en ⚙) */}
           <div className="relative shrink-0">
             <button
               type="button"
-              onClick={() => toggleMenu('share')}
+              data-menu-trigger="share"
+              onClick={(e) => toggleMenu('share', e.currentTarget)}
               aria-expanded={openMenu === 'share'}
               className={`flex items-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium transition ${
                 openMenu === 'share'
@@ -510,46 +431,6 @@ export function EditorToolbar({
               <span>Compartir</span>
               <ChevronDown className="h-3 w-3 opacity-70" />
             </button>
-
-            {openMenu === 'share' && (
-              <div className="absolute left-0 z-50 mt-1.5 w-64 rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 shadow-2xl">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onOpenShareTester();
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium text-purple-200 hover:bg-purple-950/35"
-                >
-                  <Share2 className="h-3.5 w-3.5 text-purple-400" />
-                  <span>Modo Tester / Enlace rápido...</span>
-                </button>
-                <div className="my-1.5 border-t border-zinc-800" />
-                <button
-                  type="button"
-                  disabled={pageCount === 0}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onExportProject();
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-zinc-200 hover:bg-zinc-900 disabled:opacity-45"
-                >
-                  <Save className="h-3.5 w-3.5 text-indigo-400" />
-                  <span>Exportar proyecto (.mtyper.json)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onExportActiveProfile();
-                  }}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-zinc-200 hover:bg-zinc-900"
-                >
-                  <Download className="h-3.5 w-3.5 text-sky-400" />
-                  <span>Exportar perfil de serie (.profile.json)</span>
-                </button>
-              </div>
-            )}
           </div>
 
           <div className="h-5 w-px shrink-0 bg-zinc-800" />
@@ -600,13 +481,14 @@ export function EditorToolbar({
         </div>
 
         {/* Right: Ordered 4-Step Workflow (Leer -> Limpiar -> Traducir -> Todo en esta página) + Exportar + ⚙ */}
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {/* Step 1: Leer */}
           <div className="relative">
             <button
               type="button"
+              data-menu-trigger="read"
               disabled={isBusy}
-              onClick={() => toggleMenu('read')}
+              onClick={(e) => toggleMenu('read', e.currentTarget)}
               aria-expanded={openMenu === 'read'}
               className={`flex items-center gap-1 rounded-md border px-2 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-55 ${
                 openMenu === 'read'
@@ -627,93 +509,15 @@ export function EditorToolbar({
               )}
               <ChevronDown className="h-3 w-3 opacity-75" />
             </button>
-
-            {openMenu === 'read' && (
-              <div className="absolute right-0 z-50 mt-1.5 w-68 rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 shadow-2xl">
-                {onRunAutoDetect ? (
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onRunAutoDetect();
-                    }}
-                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium text-sky-100 hover:bg-sky-950/45 disabled:opacity-45"
-                  >
-                    <ScanEye className="h-3.5 w-3.5 text-sky-400" />
-                    <span>Auto-Detectar página actual</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onRunOcrPage();
-                    }}
-                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium text-sky-100 hover:bg-sky-950/45 disabled:opacity-45"
-                  >
-                    <ScanText className="h-3.5 w-3.5 text-sky-400" />
-                    <span>Leer OCR en página actual</span>
-                  </button>
-                )}
-
-                {onRunAutoDetectChapter && (
-                  <button
-                    type="button"
-                    disabled={isBusy || pageCount === 0}
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onRunAutoDetectChapter();
-                    }}
-                    className="mt-0.5 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium text-teal-200 hover:bg-teal-950/45 disabled:opacity-45"
-                  >
-                    <BookOpenCheck className="h-3.5 w-3.5 text-teal-400" />
-                    <span>Detectar y leer todo el capítulo ({pageCount} págs.)</span>
-                  </button>
-                )}
-
-                {onRunAutoDetect && (
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onRunOcrPage();
-                    }}
-                    className="mt-0.5 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-zinc-300 hover:bg-zinc-900 disabled:opacity-45"
-                  >
-                    <ScanText className="h-3.5 w-3.5 text-zinc-400" />
-                    <span>Releer globos actuales (solo OCR)</span>
-                  </button>
-                )}
-
-                {onOpenBatchSummary && chapterUnreadSummaryCount > 0 && (
-                  <>
-                    <div className="my-1.5 border-t border-zinc-800" />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOpenMenu(null);
-                        onOpenBatchSummary();
-                      }}
-                      className="flex w-full items-center gap-2 rounded-md bg-amber-950/30 px-2 py-1.5 text-left text-xs font-medium text-amber-200 hover:bg-amber-900/40"
-                    >
-                      <AlertTriangle className="h-3.5 w-3.5 text-amber-400" />
-                      <span>Revisar incidencias OCR ({chapterUnreadSummaryCount})</span>
-                    </button>
-                  </>
-                )}
-              </div>
-            )}
           </div>
 
           {/* Step 2: Limpiar */}
           <div className="relative">
             <button
               type="button"
+              data-menu-trigger="clean"
               disabled={isBusy}
-              onClick={() => toggleMenu('clean')}
+              onClick={(e) => toggleMenu('clean', e.currentTarget)}
               aria-expanded={openMenu === 'clean'}
               className={`flex items-center gap-1 rounded-md border px-2 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-55 ${
                 openMenu === 'clean'
@@ -734,9 +538,375 @@ export function EditorToolbar({
               )}
               <ChevronDown className="h-3 w-3 opacity-75" />
             </button>
+          </div>
+
+          {/* Step 3: Traducir */}
+          <div className="relative">
+            <button
+              type="button"
+              data-menu-trigger="translate"
+              onClick={(e) => toggleMenu('translate', e.currentTarget)}
+              aria-expanded={openMenu === 'translate'}
+              className={`flex items-center gap-1 rounded-md border px-2 py-1.5 text-xs font-semibold transition ${
+                openMenu === 'translate'
+                  ? 'border-indigo-400 bg-indigo-500/25 text-indigo-100'
+                  : 'border-indigo-500/40 bg-indigo-500/15 text-indigo-200 hover:bg-indigo-500/25'
+              }`}
+            >
+              <FileText className="h-3.5 w-3.5 text-indigo-400" />
+              <span>Traducir</span>
+              <ChevronDown className="h-3 w-3 opacity-75" />
+            </button>
+          </div>
+
+          {/* Step 4: Todo en esta página */}
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={onRunFullPipeline}
+            title="Ejecutar Leer + Limpiar + Traducir solo en la página actual"
+            className="flex items-center gap-1.5 rounded-md bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {isRunning ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5" />
+            )}
+            <span>{isRunning ? `${pipelineProgress.percent}%` : 'Todo en esta página'}</span>
+          </button>
+
+          <div className="h-5 w-px bg-zinc-800" />
+
+          {/* Visible Exportar Button (PNG & ZIP) */}
+          <div className="relative">
+            <button
+              type="button"
+              data-menu-trigger="export"
+              disabled={pageCount === 0}
+              onClick={(e) => toggleMenu('export', e.currentTarget)}
+              aria-expanded={openMenu === 'export'}
+              title="Exportar página actual en PNG o capítulo completo en ZIP"
+              className={`flex items-center gap-1 rounded-md border px-2 py-1.5 text-xs font-semibold transition disabled:opacity-45 ${
+                openMenu === 'export'
+                  ? 'border-emerald-400 bg-emerald-900/50 text-emerald-100'
+                  : 'border-emerald-700/50 bg-emerald-950/35 text-emerald-300 hover:bg-emerald-900/45'
+              }`}
+            >
+              {isExportingZip ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Download className="h-3.5 w-3.5" />
+              )}
+              <span>Exportar</span>
+              <ChevronDown className="h-3 w-3 opacity-75" />
+            </button>
+          </div>
+
+          {/* Ajustes IA y claves (⚙) */}
+          <button
+            type="button"
+            onClick={onOpenAIConfig}
+            title="Ajustes IA, claves API, cleaner local y glosario"
+            aria-label="Ajustes IA y claves"
+            className="relative flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-300 transition hover:border-zinc-700 hover:text-white"
+          >
+            <Settings2 className="h-3.5 w-3.5" />
+            {aiMode === 'browser-hybrid' && (
+              <span className="h-1.5 w-1.5 rounded-full bg-indigo-400" />
+            )}
+            {aiMode === 'backend-server' && (
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+            )}
+          </button>
+        </div>
+      </header>
+
+      {/* Portal-rendered dropdown menus (always above canvas & clamped to viewport at any window size) */}
+      {openMenu &&
+        menuStyle &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={portalMenuRef}
+            data-testid={`dropdown-menu-${openMenu}`}
+            role="menu"
+            style={{
+              position: 'fixed',
+              top: menuStyle.top,
+              left: menuStyle.left,
+              width: menuStyle.width,
+              maxHeight: menuStyle.maxHeight,
+              zIndex: 45,
+            }}
+            className="overflow-y-auto rounded-lg border border-zinc-700/90 bg-zinc-950 p-1.5 shadow-2xl shadow-black/80"
+          >
+            {openMenu === 'file' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    if (onOpenDesktopPicker) onOpenDesktopPicker();
+                    else replaceImagesInputRef.current?.click();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-zinc-200 hover:bg-zinc-900"
+                >
+                  <ImagePlus className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+                  <span>Abrir imágenes (nuevo capítulo)...</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    if (onOpenDesktopAppendPicker) onOpenDesktopAppendPicker();
+                    else appendImagesInputRef.current?.click();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-zinc-200 hover:bg-zinc-900"
+                >
+                  <Plus className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                  <span>Añadir páginas al capítulo...</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onLoadSamplePage();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-zinc-300 hover:bg-zinc-900"
+                >
+                  <Sparkles className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                  <span>Cargar página Demo</span>
+                </button>
+
+                <div className="my-1.5 border-t border-zinc-800" />
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    importProjectInputRef.current?.click();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-zinc-200 hover:bg-zinc-900"
+                >
+                  <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                  <span>Abrir proyecto (.mtyper.json)...</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={pageCount === 0}
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onExportProject();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-zinc-200 hover:bg-zinc-900 disabled:opacity-45"
+                >
+                  <Save className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+                  <span>Guardar proyecto (.mtyper.json)</span>
+                </button>
+                {sessionSavedAt && (
+                  <div className="px-2 py-0.5 text-[10px] text-zinc-500">
+                    Auto-guardado local: {sessionSavedAt}
+                  </div>
+                )}
+
+                <div className="my-1.5 border-t border-zinc-800" />
+
+                <button
+                  type="button"
+                  disabled={pageCount === 0}
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onExportPng();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-emerald-300 hover:bg-zinc-900 disabled:opacity-45"
+                >
+                  <Download className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                  <span>Exportar página actual (PNG 2x)</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isExportingZip || pageCount === 0}
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onExportChapterZip();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-emerald-300 hover:bg-zinc-900 disabled:opacity-45"
+                >
+                  <Archive className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                  <span>Exportar capítulo completo (ZIP)</span>
+                </button>
+              </>
+            )}
+
+            {openMenu === 'profile' && (
+              <>
+                <div className="px-2 py-1 text-[10px] font-semibold tracking-wider text-zinc-500 uppercase">
+                  Perfil tipográfico activo
+                </div>
+                <div className="max-h-56 space-y-0.5 overflow-y-auto">
+                  {profiles.map((p) => {
+                    const isActive = p.id === activeProfile.id;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => {
+                          onSelectProfile(p.id);
+                          setOpenMenu(null);
+                        }}
+                        className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition ${
+                          isActive
+                            ? 'bg-indigo-600/20 font-semibold text-indigo-100'
+                            : 'text-zinc-200 hover:bg-zinc-900'
+                        }`}
+                      >
+                        <span className="min-w-0 truncate">
+                          {p.name}{' '}
+                          <span className="text-[10px] font-normal text-zinc-400">
+                            ({p.seriesTitle})
+                          </span>
+                        </span>
+                        {isActive && <Check className="h-3.5 w-3.5 shrink-0 text-indigo-400" />}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="my-1.5 border-t border-zinc-800" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onOpenNewProfileModal();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium text-indigo-200 hover:bg-indigo-950/40"
+                >
+                  <UserCog className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+                  <span>Crear / editar perfiles, fuentes y glosario...</span>
+                </button>
+              </>
+            )}
+
+            {openMenu === 'share' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onOpenShareTester();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium text-purple-200 hover:bg-purple-950/35"
+                >
+                  <Share2 className="h-3.5 w-3.5 shrink-0 text-purple-400" />
+                  <span>Modo Tester / Enlace rápido...</span>
+                </button>
+                <div className="my-1.5 border-t border-zinc-800" />
+                <button
+                  type="button"
+                  disabled={pageCount === 0}
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onExportProject();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-zinc-200 hover:bg-zinc-900 disabled:opacity-45"
+                >
+                  <Save className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+                  <span>Exportar proyecto (.mtyper.json)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onExportActiveProfile();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-zinc-200 hover:bg-zinc-900"
+                >
+                  <Download className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                  <span>Exportar perfil de serie (.profile.json)</span>
+                </button>
+              </>
+            )}
+
+            {openMenu === 'read' && (
+              <>
+                {onRunAutoDetect ? (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onRunAutoDetect();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium text-sky-100 hover:bg-sky-950/45 disabled:opacity-45"
+                  >
+                    <ScanEye className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                    <span>Auto-Detectar página actual</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onRunOcrPage();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium text-sky-100 hover:bg-sky-950/45 disabled:opacity-45"
+                  >
+                    <ScanText className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                    <span>Leer OCR en página actual</span>
+                  </button>
+                )}
+
+                {onRunAutoDetectChapter && (
+                  <button
+                    type="button"
+                    disabled={isBusy || pageCount === 0}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onRunAutoDetectChapter();
+                    }}
+                    className="mt-0.5 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium text-teal-200 hover:bg-teal-950/45 disabled:opacity-45"
+                  >
+                    <BookOpenCheck className="h-3.5 w-3.5 shrink-0 text-teal-400" />
+                    <span>Detectar y leer todo el capítulo ({pageCount} págs.)</span>
+                  </button>
+                )}
+
+                {onRunAutoDetect && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onRunOcrPage();
+                    }}
+                    className="mt-0.5 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-zinc-300 hover:bg-zinc-900 disabled:opacity-45"
+                  >
+                    <ScanText className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                    <span>Releer globos actuales (solo OCR)</span>
+                  </button>
+                )}
+
+                {onOpenBatchSummary && chapterUnreadSummaryCount > 0 && (
+                  <>
+                    <div className="my-1.5 border-t border-zinc-800" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenMenu(null);
+                        onOpenBatchSummary();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md bg-amber-950/30 px-2 py-1.5 text-left text-xs font-medium text-amber-200 hover:bg-amber-900/40"
+                    >
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                      <span>Revisar incidencias OCR ({chapterUnreadSummaryCount})</span>
+                    </button>
+                  </>
+                )}
+              </>
+            )}
 
             {openMenu === 'clean' && (
-              <div className="absolute right-0 z-50 mt-1.5 w-68 rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 shadow-2xl">
+              <>
                 <button
                   type="button"
                   disabled={isBusy}
@@ -746,7 +916,7 @@ export function EditorToolbar({
                   }}
                   className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium text-emerald-100 hover:bg-emerald-950/45 disabled:opacity-45"
                 >
-                  <Eraser className="h-3.5 w-3.5 text-emerald-400" />
+                  <Eraser className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
                   <span>Limpiar página actual (Inpaint)</span>
                 </button>
                 {onRunCleanChapter && (
@@ -759,7 +929,7 @@ export function EditorToolbar({
                     }}
                     className="mt-0.5 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium text-emerald-200 hover:bg-emerald-950/45 disabled:opacity-45"
                   >
-                    <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
+                    <Sparkles className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
                     <span>Limpiar todo el capítulo ({pageCount} págs.)</span>
                   </button>
                 )}
@@ -774,34 +944,16 @@ export function EditorToolbar({
                       }}
                       className="flex w-full items-center gap-2 rounded-md bg-orange-950/30 px-2 py-1.5 text-left text-xs font-medium text-orange-200 hover:bg-orange-900/40"
                     >
-                      <AlertTriangle className="h-3.5 w-3.5 text-orange-400" />
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-orange-400" />
                       <span>Revisar limpieza ({chapterCleanReviewCount})</span>
                     </button>
                   </>
                 )}
-              </div>
+              </>
             )}
-          </div>
-
-          {/* Step 3: Traducir */}
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => toggleMenu('translate')}
-              aria-expanded={openMenu === 'translate'}
-              className={`flex items-center gap-1 rounded-md border px-2 py-1.5 text-xs font-semibold transition ${
-                openMenu === 'translate'
-                  ? 'border-indigo-400 bg-indigo-500/25 text-indigo-100'
-                  : 'border-indigo-500/40 bg-indigo-500/15 text-indigo-200 hover:bg-indigo-500/25'
-              }`}
-            >
-              <FileText className="h-3.5 w-3.5 text-indigo-400" />
-              <span>Traducir</span>
-              <ChevronDown className="h-3 w-3 opacity-75" />
-            </button>
 
             {openMenu === 'translate' && (
-              <div className="absolute right-0 z-50 mt-1.5 w-76 rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 shadow-2xl">
+              <>
                 <button
                   type="button"
                   disabled={isBusy}
@@ -890,7 +1042,7 @@ export function EditorToolbar({
                   }}
                   className="mt-0.5 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-zinc-200 hover:bg-zinc-900"
                 >
-                  <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-400" />
+                  <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
                   <span>Tabla Excel + Coordenadas (.csv UTF-8)</span>
                 </button>
                 <button
@@ -901,7 +1053,7 @@ export function EditorToolbar({
                   }}
                   className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-zinc-200 hover:bg-zinc-900"
                 >
-                  <FileText className="h-3.5 w-3.5 text-sky-400" />
+                  <FileText className="h-3.5 w-3.5 shrink-0 text-sky-400" />
                   <span>Guion TXT + Coords (.txt) — Capítulo</span>
                 </button>
                 <button
@@ -912,7 +1064,7 @@ export function EditorToolbar({
                   }}
                   className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-zinc-200 hover:bg-zinc-900"
                 >
-                  <FileText className="h-3.5 w-3.5 text-indigo-400" />
+                  <FileText className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
                   <span>Guion Markdown (.md) — Capítulo</span>
                 </button>
 
@@ -965,53 +1117,11 @@ export function EditorToolbar({
                   <Upload className="h-3.5 w-3.5 shrink-0" />
                   <span>Importar Guion / Coordenadas (.json / .csv / .txt)</span>
                 </button>
-              </div>
+              </>
             )}
-          </div>
-
-          {/* Step 4: Todo en esta página */}
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={onRunFullPipeline}
-            title="Ejecutar Leer + Limpiar + Traducir solo en la página actual"
-            className="flex items-center gap-1.5 rounded-md bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {isRunning ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Sparkles className="h-3.5 w-3.5" />
-            )}
-            <span>{isRunning ? `${pipelineProgress.percent}%` : 'Todo en esta página'}</span>
-          </button>
-
-          <div className="h-5 w-px bg-zinc-800" />
-
-          {/* Visible Exportar Button (PNG & ZIP) */}
-          <div className="relative">
-            <button
-              type="button"
-              disabled={pageCount === 0}
-              onClick={() => toggleMenu('export')}
-              aria-expanded={openMenu === 'export'}
-              title="Exportar página actual en PNG o capítulo completo en ZIP"
-              className={`flex items-center gap-1 rounded-md border px-2 py-1.5 text-xs font-semibold transition disabled:opacity-45 ${
-                openMenu === 'export'
-                  ? 'border-emerald-400 bg-emerald-900/50 text-emerald-100'
-                  : 'border-emerald-700/50 bg-emerald-950/35 text-emerald-300 hover:bg-emerald-900/45'
-              }`}
-            >
-              {isExportingZip ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Download className="h-3.5 w-3.5" />
-              )}
-              <span>Exportar</span>
-              <ChevronDown className="h-3 w-3 opacity-75" />
-            </button>
 
             {openMenu === 'export' && (
-              <div className="absolute right-0 z-50 mt-1.5 w-64 rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 shadow-2xl">
+              <>
                 <button
                   type="button"
                   onClick={() => {
@@ -1020,7 +1130,7 @@ export function EditorToolbar({
                   }}
                   className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium text-emerald-200 hover:bg-zinc-900"
                 >
-                  <Download className="h-3.5 w-3.5 text-emerald-400" />
+                  <Download className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
                   <span>Exportar página actual (PNG 2x)</span>
                 </button>
                 <button
@@ -1032,31 +1142,14 @@ export function EditorToolbar({
                   }}
                   className="mt-0.5 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium text-emerald-200 hover:bg-zinc-900 disabled:opacity-45"
                 >
-                  <Archive className="h-3.5 w-3.5 text-emerald-400" />
+                  <Archive className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
                   <span>Exportar capítulo completo (ZIP · {pageCount} págs.)</span>
                 </button>
-              </div>
+              </>
             )}
-          </div>
-
-          {/* Ajustes IA y claves (⚙) */}
-          <button
-            type="button"
-            onClick={onOpenAIConfig}
-            title="Ajustes IA, claves API, cleaner local y glosario"
-            aria-label="Ajustes IA y claves"
-            className="relative flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-300 transition hover:border-zinc-700 hover:text-white"
-          >
-            <Settings2 className="h-3.5 w-3.5" />
-            {aiMode === 'browser-hybrid' && (
-              <span className="h-1.5 w-1.5 rounded-full bg-indigo-400" />
-            )}
-            {aiMode === 'backend-server' && (
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-            )}
-          </button>
-        </div>
-      </header>
+          </div>,
+          document.body,
+        )}
 
       {/* Contextual Tool Options Bar (always visible, adapts to active left-rail tool) */}
       <div className="flex min-h-9 flex-wrap items-center justify-between gap-2 overflow-visible border-t border-zinc-800/80 bg-zinc-900/70 px-3 py-1 text-xs">

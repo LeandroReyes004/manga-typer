@@ -190,7 +190,7 @@ export function LayersPanel({
           <div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
             {renderedBubbles.length === 0 ? (
               <div className="rounded-lg border border-dashed border-zinc-800 p-3 text-center text-[11px] text-zinc-500">
-                Pulsa <strong className="text-zinc-300">Pipeline IA</strong> o usa{' '}
+                Pulsa <strong className="text-zinc-300">Todo en esta página</strong> o usa{' '}
                 <strong className="text-zinc-300">Nuevo Globo (N)</strong> para encerrar texto.
               </div>
             ) : (
