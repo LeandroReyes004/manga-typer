@@ -92,7 +92,7 @@ interface EditorToolbarProps {
   isExportingZip: boolean;
   pageCount: number;
   onRunAutoDetect?: () => void;
-  onRunAutoDetectChapter?: () => void;
+  onRunAutoDetectChapter: () => void;
   isBatchReadingChapter?: boolean;
   chapterUnreadSummaryCount?: number;
   onOpenBatchSummary?: () => void;
@@ -856,20 +856,18 @@ export function EditorToolbar({
                   </button>
                 )}
 
-                {onRunAutoDetectChapter && (
-                  <button
-                    type="button"
-                    disabled={isBusy || pageCount === 0}
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onRunAutoDetectChapter();
-                    }}
-                    className="mt-0.5 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium text-teal-200 hover:bg-teal-950/45 disabled:opacity-45"
-                  >
-                    <BookOpenCheck className="h-3.5 w-3.5 shrink-0 text-teal-400" />
-                    <span>Detectar y leer todo el capítulo ({pageCount} págs.)</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  disabled={isBusy || pageCount === 0}
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onRunAutoDetectChapter();
+                  }}
+                  className="mt-0.5 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium text-teal-200 hover:bg-teal-950/45 disabled:opacity-45"
+                >
+                  <BookOpenCheck className="h-3.5 w-3.5 shrink-0 text-teal-400" />
+                  <span>Detectar y leer todo el capítulo ({pageCount} págs.)</span>
+                </button>
 
                 {onRunAutoDetect && (
                   <button

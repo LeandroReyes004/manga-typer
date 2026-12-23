@@ -2570,16 +2570,19 @@ export function App() {
         onRunAutoDetect={
           isNativeDetectorOcrAvailable() ? () => void handleAutoDetectPage() : undefined
         }
-        onRunAutoDetectChapter={
-          isNativeDetectorOcrAvailable()
-            ? () => requestChapterBatchRead('unread-empty')
-            : undefined
-        }
+        onRunAutoDetectChapter={() => {
+          if (!isNativeDetectorOcrAvailable()) {
+            showToast(
+              'Detectar y leer todo el capítulo usa el motor local nativo (RapidOCR) y requiere la app de escritorio.',
+              'error',
+            );
+            return;
+          }
+          requestChapterBatchRead('unread-empty');
+        }}
         isBatchReadingChapter={batchProgress !== null}
         chapterUnreadSummaryCount={chapterReviewCount}
-        onOpenBatchSummary={
-          isNativeDetectorOcrAvailable() ? handleOpenBatchAuditSummary : undefined
-        }
+        onOpenBatchSummary={handleOpenBatchAuditSummary}
         onRunCleanPage={() => void handleRunSingleStage('inpaint')}
         onRunCleanChapter={() => void executeChapterBatchClean('pending')}
         isBatchCleaningChapter={batchCleanProgress !== null}
