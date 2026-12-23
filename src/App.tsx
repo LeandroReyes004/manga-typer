@@ -135,7 +135,9 @@ export function App() {
     size: 24,
     opacity: 1,
     screentoneSpacing: 8,
+    customColor: '#ffffff',
   });
+  const [cloneSourcePoint, setCloneSourcePoint] = useState<{ x: number; y: number } | null>(null);
 
   const [viewport, setViewport] = useState<ViewportState>({
     scale: 1,
@@ -482,6 +484,10 @@ export function App() {
     };
   }, [activePage?.id, activePage?.rawImage, activePage?.width, activePage?.height, updatePageById]);
 
+  useEffect(() => {
+    setCloneSourcePoint(null);
+  }, [activePage?.id]);
+
   // Load HTMLImageElement whenever the active page's inpaintedImage changes
   useEffect(() => {
     const inpSrc = activePage?.inpaintedImage;
@@ -784,6 +790,8 @@ export function App() {
       if (key === 'v' || key === 'escape') setToolMode('select');
       else if (key === 'n' || key === 'b') setToolMode('draw-bubble');
       else if (key === 'p') setToolMode('brush');
+      else if (key === 's') setToolMode('clone');
+      else if (key === 'i') setToolMode('eyedropper');
       else if (key === 'h') setToolMode('pan');
       else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedBubbleId) {
         updateActivePage((page) => ({
@@ -1473,6 +1481,22 @@ export function App() {
     [applyRestoredChapter, showToast],
   );
 
+  const handlePickColor = useCallback(
+    (hex: string) => {
+      setBrushConfig((prev) => ({
+        ...prev,
+        mode: 'custom',
+        customColor: hex,
+      }));
+      showToast(`Color capturado: ${hex.toUpperCase()} (listo en Pincel → Color).`);
+    },
+    [showToast],
+  );
+
+  const handleCloneSourceMissing = useCallback(() => {
+    showToast('Mantén Alt+clic sobre una zona limpia para fijar el punto de origen antes de clonar.', 'error');
+  }, [showToast]);
+
   const handleZoomBy = useCallback((factor: number) => {
     const driver = driverRef.current;
     if (!driver) return;
@@ -1496,6 +1520,7 @@ export function App() {
         onChangeSourceLang={(lang) => handleChangeAIConfig({ sourceLang: lang })}
         onChangeTargetLang={(lang) => handleChangeAIConfig({ targetLang: lang })}
         toolMode={toolMode}
+        onChangeToolMode={setToolMode}
         autoOcrOnDraw={autoOcrOnDraw}
         onToggleAutoOcrOnDraw={() => setAutoOcrOnDraw((v) => !v)}
         defaultDrawShape={defaultDrawShape}
@@ -1503,6 +1528,7 @@ export function App() {
         brushConfig={brushConfig}
         brushStrokeCount={targetBrushLayer?.strokes?.length ?? 0}
         activeBrushLayerName={targetBrushLayer?.name ?? 'Sin capa Pincel'}
+        cloneSourcePoint={cloneSourcePoint}
         onChangeBrushConfig={handleChangeBrushConfig}
         onUndoBrushStroke={handleUndoBrushStroke}
         onClearBrushStrokes={handleClearBrushStrokes}
@@ -1569,6 +1595,9 @@ export function App() {
           onCreateBubbleBox={handleCreateBubbleBox}
           onAddBrushStroke={handleAddBrushStroke}
           onBrushBlockedByLock={handleBrushBlockedByLock}
+          onPickColor={handlePickColor}
+          onCloneSourceChange={setCloneSourcePoint}
+          onCloneSourceMissing={handleCloneSourceMissing}
           onDropFiles={(files) => void handleUploadBatchImages(files, 'replace')}
           onDropTesterConfig={(file) => void handleImportTesterFile(file)}
           onDriverReady={handleDriverReady}

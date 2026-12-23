@@ -43,11 +43,11 @@ export interface ChapterZipExportOptions {
 
 /**
  * Renders every page in the chapter at original native resolution using a detached
- * `KonvaRenderDriver` (100% parity with dynamic z-order, brush layers, gradients & auto-fit)
- * and bundles them as `01.png`, `02.png`... inside a downloadable ZIP archive.
+ * `KonvaRenderDriver` (100% parity with dynamic z-order, brush/clone layers, gradients & auto-fit)
+ * and bundles them as `01.png`, `02.png`... inside a ZIP `Blob`.
  */
-export async function exportChapterAsZip(options: ChapterZipExportOptions): Promise<void> {
-  const { pages, profile, resolvedFonts, measurer, chapterName, onProgress } = options;
+export async function buildChapterZipBlob(options: ChapterZipExportOptions): Promise<Blob> {
+  const { pages, profile, resolvedFonts, measurer, onProgress } = options;
   if (pages.length === 0) {
     throw new Error('No hay páginas para exportar.');
   }
@@ -124,19 +124,24 @@ export async function exportChapterAsZip(options: ChapterZipExportOptions): Prom
       zip.file(outputFileName, dataUrlToUint8Array(pngDataUrl));
     }
 
-    const zipBlob = await zip.generateAsync({ type: 'blob' });
-    const safeName = (chapterName || profile.seriesTitle || profile.id || 'capitulo')
-      .toLowerCase()
-      .replace(/[^a-z0-9-_]+/g, '-');
-
-    const url = URL.createObjectURL(zipBlob);
-    const link = document.createElement('a');
-    link.download = `${safeName}-capitulo.zip`;
-    link.href = url;
-    link.click();
-    URL.revokeObjectURL(url);
+    return zip.generateAsync({ type: 'blob' });
   } finally {
     driver.dispose();
     host.remove();
   }
+}
+
+export async function exportChapterAsZip(options: ChapterZipExportOptions): Promise<void> {
+  const zipBlob = await buildChapterZipBlob(options);
+  const { chapterName, profile } = options;
+  const safeName = (chapterName || profile.seriesTitle || profile.id || 'capitulo')
+    .toLowerCase()
+    .replace(/[^a-z0-9-_]+/g, '-');
+
+  const url = URL.createObjectURL(zipBlob);
+  const link = document.createElement('a');
+  link.download = `${safeName}-capitulo.zip`;
+  link.href = url;
+  link.click();
+  URL.revokeObjectURL(url);
 }

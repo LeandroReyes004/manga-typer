@@ -25,6 +25,9 @@ interface MangaCanvasProps {
   onCreateBubbleBox: (box: BoundingBox) => void;
   onAddBrushStroke: (stroke: BrushStroke, layerId: string) => void;
   onBrushBlockedByLock: (layerName: string) => void;
+  onPickColor: (hex: string) => void;
+  onCloneSourceChange: (point: { x: number; y: number } | null) => void;
+  onCloneSourceMissing: () => void;
   onDropFiles: (files: File[]) => void;
   onDropTesterConfig?: (file: File) => void;
   onDriverReady: (driver: IRenderDriver) => void;
@@ -45,6 +48,9 @@ export function MangaCanvas({
   onCreateBubbleBox,
   onAddBrushStroke,
   onBrushBlockedByLock,
+  onPickColor,
+  onCloneSourceChange,
+  onCloneSourceMissing,
   onDropFiles,
   onDropTesterConfig,
   onDriverReady,
@@ -53,6 +59,9 @@ export function MangaCanvas({
   const driverRef = useRef<IRenderDriver | null>(null);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
 
+  const toolModeRef = useRef<CanvasToolMode>(toolMode);
+  toolModeRef.current = toolMode;
+
   const callbacksRef = useRef({
     onViewportChange,
     onSelectBubble,
@@ -60,6 +69,9 @@ export function MangaCanvas({
     onCreateBubbleBox,
     onAddBrushStroke,
     onBrushBlockedByLock,
+    onPickColor,
+    onCloneSourceChange,
+    onCloneSourceMissing,
   });
   callbacksRef.current = {
     onViewportChange,
@@ -68,6 +80,9 @@ export function MangaCanvas({
     onCreateBubbleBox,
     onAddBrushStroke,
     onBrushBlockedByLock,
+    onPickColor,
+    onCloneSourceChange,
+    onCloneSourceMissing,
   };
 
   useEffect(() => {
@@ -86,6 +101,9 @@ export function MangaCanvas({
         callbacksRef.current.onAddBrushStroke(stroke, layerId),
       onBrushBlockedByLock: (layerName) =>
         callbacksRef.current.onBrushBlockedByLock(layerName),
+      onPickColor: (hex) => callbacksRef.current.onPickColor(hex),
+      onCloneSourceChange: (point) => callbacksRef.current.onCloneSourceChange(point),
+      onCloneSourceMissing: () => callbacksRef.current.onCloneSourceMissing(),
       onViewportChange: (vp) => callbacksRef.current.onViewportChange(vp),
     });
 
@@ -101,6 +119,11 @@ export function MangaCanvas({
     observer.observe(el);
 
     const onKeyDown = (e: KeyboardEvent) => {
+      // Prevent Alt / Alt+click from activating the OS/Electron window menu while cloning
+      if (e.key === 'Alt' && toolModeRef.current === 'clone') {
+        e.preventDefault();
+        return;
+      }
       if (e.code !== 'Space') return;
       const target = e.target as HTMLElement | null;
       if (
@@ -117,6 +140,10 @@ export function MangaCanvas({
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Alt' && toolModeRef.current === 'clone') {
+        e.preventDefault();
+        return;
+      }
       if (e.code === 'Space') {
         driver.setTemporaryPan(false);
       }
@@ -126,13 +153,13 @@ export function MangaCanvas({
       driver.setTemporaryPan(false);
     };
 
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
     window.addEventListener('blur', onBlur);
 
     return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
       window.removeEventListener('blur', onBlur);
       observer.disconnect();
       driver.dispose();

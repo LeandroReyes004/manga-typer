@@ -174,13 +174,52 @@ function isValidBubble(raw: unknown): raw is MangaBubble {
 
 function isValidStroke(raw: unknown): raw is BrushStroke {
   if (!isRecord(raw)) return false;
-  return (
-    typeof raw.id === 'string' &&
-    (raw.mode === 'white' || raw.mode === 'black' || raw.mode === 'screentone') &&
-    typeof raw.size === 'number' &&
-    typeof raw.opacity === 'number' &&
-    Array.isArray(raw.points)
-  );
+  if (typeof raw.id !== 'string' || !raw.id) return false;
+  if (typeof raw.size !== 'number' || !Number.isFinite(raw.size) || raw.size <= 0) return false;
+  if (typeof raw.opacity !== 'number' || !Number.isFinite(raw.opacity)) return false;
+  if (!Array.isArray(raw.points)) return false;
+
+  if (raw.mode === 'white' || raw.mode === 'black' || raw.mode === 'screentone') {
+    return true;
+  }
+
+  if (raw.mode === 'custom') {
+    return typeof raw.color === 'string' && raw.color.trim().length > 0;
+  }
+
+  if (raw.mode === 'clone') {
+    if (!isRecord(raw.clonePatch)) return false;
+    const p = raw.clonePatch;
+    const validPatch =
+      typeof p.x === 'number' &&
+      Number.isFinite(p.x) &&
+      typeof p.y === 'number' &&
+      Number.isFinite(p.y) &&
+      typeof p.width === 'number' &&
+      Number.isFinite(p.width) &&
+      p.width > 0 &&
+      typeof p.height === 'number' &&
+      Number.isFinite(p.height) &&
+      p.height > 0 &&
+      typeof p.dataUrl === 'string' &&
+      p.dataUrl.startsWith('data:image/');
+    if (!validPatch) return false;
+
+    if (raw.cloneOffset !== undefined) {
+      if (
+        !isRecord(raw.cloneOffset) ||
+        typeof raw.cloneOffset.x !== 'number' ||
+        !Number.isFinite(raw.cloneOffset.x) ||
+        typeof raw.cloneOffset.y !== 'number' ||
+        !Number.isFinite(raw.cloneOffset.y)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  return false;
 }
 
 function sanitizeLayers(rawLayers: unknown, fallbackStrokes: BrushStroke[] = []): CanvasLayer[] {

@@ -1,5 +1,5 @@
 import type { ComponentType } from 'react';
-import { Hand, MousePointer2, Paintbrush, SquarePlus } from 'lucide-react';
+import { Hand, MousePointer2, Paintbrush, Pipette, SquarePlus, Stamp } from 'lucide-react';
 import type { CanvasToolMode } from '../core/drivers/render-driver';
 
 interface ToolsSidebarProps {
@@ -40,6 +40,22 @@ const TOOL_ITEMS: ToolItem[] = [
     description: 'Pincel manual de limpieza (P)',
     activeClass: 'border-emerald-500/70 bg-emerald-600/25 text-emerald-100 shadow-xs',
     Icon: Paintbrush,
+  },
+  {
+    mode: 'clone',
+    label: 'Clonar',
+    shortcut: 'S',
+    description: 'Tampón de clonar (S · Alt+clic fija origen)',
+    activeClass: 'border-cyan-500/70 bg-cyan-600/25 text-cyan-100 shadow-xs',
+    Icon: Stamp,
+  },
+  {
+    mode: 'eyedropper',
+    label: 'Cuentagotas',
+    shortcut: 'I',
+    description: 'Capturar color exacto de la página (I)',
+    activeClass: 'border-amber-500/70 bg-amber-500/25 text-amber-100 shadow-xs',
+    Icon: Pipette,
   },
   {
     mode: 'pan',

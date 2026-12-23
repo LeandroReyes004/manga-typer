@@ -44,10 +44,13 @@ export interface RenderDriverCallbacks {
   onCreateBubbleBox?: (box: BoundingBox) => void;
   onAddBrushStroke?: (stroke: BrushStroke, layerId: string) => void;
   onBrushBlockedByLock?: (layerName: string) => void;
+  onPickColor?: (hex: string) => void;
+  onCloneSourceChange?: (point: { x: number; y: number } | null) => void;
+  onCloneSourceMissing?: () => void;
   onViewportChange?: (viewport: ViewportState) => void;
 }
 
-export type CanvasToolMode = 'select' | 'draw-bubble' | 'brush' | 'pan';
+export type CanvasToolMode = 'select' | 'draw-bubble' | 'brush' | 'clone' | 'eyedropper' | 'pan';
 
 /**
  * Abstract Rendering Driver Contract (Adapter Pattern).

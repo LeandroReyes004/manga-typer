@@ -12,6 +12,7 @@ import {
   Loader2,
   MousePointer2,
   Paintbrush,
+  Pipette,
   Plus,
   Save,
   ScanEye,
@@ -20,6 +21,7 @@ import {
   Share2,
   Sparkles,
   SquarePlus,
+  Stamp,
   Trash2,
   Undo2,
   Upload,
@@ -54,6 +56,7 @@ interface EditorToolbarProps {
   onChangeSourceLang: (lang: SourceLanguageOption) => void;
   onChangeTargetLang: (lang: TargetLanguageOption) => void;
   toolMode: CanvasToolMode;
+  onChangeToolMode: (mode: CanvasToolMode) => void;
   autoOcrOnDraw: boolean;
   onToggleAutoOcrOnDraw: () => void;
   defaultDrawShape: BubbleShape;
@@ -61,6 +64,7 @@ interface EditorToolbarProps {
   brushConfig: BrushConfig;
   brushStrokeCount: number;
   activeBrushLayerName: string;
+  cloneSourcePoint: { x: number; y: number } | null;
   onChangeBrushConfig: (patch: Partial<BrushConfig>) => void;
   onUndoBrushStroke: () => void;
   onClearBrushStrokes: () => void;
@@ -114,6 +118,7 @@ export function EditorToolbar({
   onChangeSourceLang,
   onChangeTargetLang,
   toolMode,
+  onChangeToolMode,
   autoOcrOnDraw,
   onToggleAutoOcrOnDraw,
   defaultDrawShape,
@@ -121,6 +126,7 @@ export function EditorToolbar({
   brushConfig,
   brushStrokeCount,
   activeBrushLayerName,
+  cloneSourcePoint,
   onChangeBrushConfig,
   onUndoBrushStroke,
   onClearBrushStrokes,
@@ -653,6 +659,25 @@ export function EditorToolbar({
                     <span>{item.label}</span>
                   </button>
                 ))}
+                <label
+                  title="Pintar con el color muestreado (Cuentagotas I) o elegir uno"
+                  onClick={() => onChangeBrushConfig({ mode: 'custom' })}
+                  className={`flex cursor-pointer items-center gap-1.5 rounded px-2 py-0.5 text-[11px] font-medium transition ${
+                    brushConfig.mode === 'custom'
+                      ? 'bg-zinc-800 text-white'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <input
+                    type="color"
+                    value={brushConfig.customColor ?? '#ffffff'}
+                    onChange={(e) =>
+                      onChangeBrushConfig({ mode: 'custom', customColor: e.target.value })
+                    }
+                    className="h-3.5 w-3.5 cursor-pointer rounded border-0 bg-transparent p-0"
+                  />
+                  <span>Color</span>
+                </label>
               </div>
 
               <label className="flex items-center gap-1.5 text-[11px] text-zinc-400">
@@ -708,6 +733,119 @@ export function EditorToolbar({
                 <span>Limpiar</span>
               </button>
             </div>
+          </>
+        )}
+
+        {toolMode === 'clone' && (
+          <>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="flex shrink-0 items-center gap-1.5 text-[11px] font-semibold tracking-wider text-cyan-400 uppercase">
+                <Stamp className="h-3.5 w-3.5" />
+                <span>Clonar · {activeBrushLayerName}</span>
+              </span>
+
+              <span
+                className={`rounded border px-2 py-0.5 font-mono text-[10px] ${
+                  cloneSourcePoint
+                    ? 'border-cyan-500/40 bg-cyan-950/50 text-cyan-200'
+                    : 'border-amber-500/40 bg-amber-950/30 text-amber-200'
+                }`}
+              >
+                {cloneSourcePoint
+                  ? `Origen: ${cloneSourcePoint.x}, ${cloneSourcePoint.y} (Alt+clic para cambiar)`
+                  : 'Mantén Alt+clic para fijar el origen'}
+              </span>
+
+              <label className="flex items-center gap-1.5 text-[11px] text-zinc-400">
+                <span>Tamaño</span>
+                <input
+                  type="range"
+                  min={5}
+                  max={80}
+                  value={brushConfig.size}
+                  onChange={(e) => onChangeBrushConfig({ size: Number(e.target.value) })}
+                  className="w-20 accent-cyan-500"
+                />
+                <span className="min-w-8 font-mono text-zinc-200">{brushConfig.size}px</span>
+              </label>
+
+              <label className="flex items-center gap-1.5 text-[11px] text-zinc-400">
+                <span>Opacidad</span>
+                <input
+                  type="range"
+                  min={15}
+                  max={100}
+                  value={Math.round(brushConfig.opacity * 100)}
+                  onChange={(e) =>
+                    onChangeBrushConfig({ opacity: Number(e.target.value) / 100 })
+                  }
+                  className="w-18 accent-cyan-500"
+                />
+                <span className="min-w-8 font-mono text-zinc-200">
+                  {Math.round(brushConfig.opacity * 100)}%
+                </span>
+              </label>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={brushStrokeCount === 0}
+                onClick={onUndoBrushStroke}
+                title="Deshacer último trazo o clonado en esta capa (Ctrl+Z)"
+                className="flex items-center gap-1 rounded border border-zinc-700 bg-zinc-950 px-2 py-0.5 text-[11px] text-zinc-200 transition hover:bg-zinc-800 disabled:opacity-40"
+              >
+                <Undo2 className="h-3 w-3" />
+                <span>Deshacer ({brushStrokeCount})</span>
+              </button>
+              <button
+                type="button"
+                disabled={brushStrokeCount === 0}
+                onClick={onClearBrushStrokes}
+                title="Limpiar trazos de la capa Pincel activa"
+                className="flex items-center gap-1 rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 text-[11px] text-zinc-400 transition hover:border-rose-800 hover:text-rose-300 disabled:opacity-40"
+              >
+                <Trash2 className="h-3 w-3" />
+                <span>Limpiar</span>
+              </button>
+            </div>
+          </>
+        )}
+
+        {toolMode === 'eyedropper' && (
+          <>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="flex shrink-0 items-center gap-1.5 text-[11px] font-semibold tracking-wider text-amber-300 uppercase">
+                <Pipette className="h-3.5 w-3.5 text-amber-400" />
+                <span>Cuentagotas (I)</span>
+              </span>
+
+              <div className="flex items-center gap-1.5 rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 text-[11px]">
+                <span
+                  className="h-3.5 w-3.5 rounded-xs border border-zinc-600"
+                  style={{ backgroundColor: brushConfig.customColor ?? '#ffffff' }}
+                />
+                <span className="font-mono text-zinc-200">
+                  {(brushConfig.customColor ?? '#ffffff').toUpperCase()}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onChangeBrushConfig({ mode: 'custom' });
+                  onChangeToolMode('brush');
+                }}
+                className="flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-600/20 px-2 py-0.5 text-[11px] font-medium text-emerald-200 transition hover:bg-emerald-600/30"
+              >
+                <Paintbrush className="h-3 w-3" />
+                <span>Pintar con este color</span>
+              </button>
+            </div>
+
+            <span className="hidden text-[11px] text-zinc-400 lg:inline">
+              Haz clic en la página para copiar un color (incluye retoques visibles)
+            </span>
           </>
         )}
 
