@@ -191,3 +191,30 @@ npm run deploy:cf
 2. **OCR japonés:** probar `manga-ocr` en local vía `onnxruntime-node` (`mayocream/manga-ocr-onnx`, licencia **Apache-2.0**, ~441 MB, descarga bajo demanda solo al usar japonés) y compararlo frente al lector actual, poniendo especial foco en **texto vertical**.
 3. **Verificación conjunta de limpieza (Cleaner):** en ambos idiomas (coreano y japonés), comprobar también la calidad de limpieza en modo Híbrido, ya que la máscara segura para IA depende directamente de las líneas de texto que detecta PP-OCR.
 4. **Adaptar el script de medición (`scripts/benchmark-ocr-en.cjs`):** generalizar el harness actual —hoy orientado a inglés— para medir de forma reproducible coreano y japonés (incluyendo normalización/métricas adecuadas por idioma y separación DEV/VAL).
+
+---
+
+## 9. Hoja de Ruta Aprobada (UI, Historial, Multiselección y Limpieza Avanzada)
+
+> **Regla:** No mostrar botones ni menús de funciones que todavía no existan. Cada bloque se implementa por fases pequeñas con tests, `typecheck:core` y build.
+
+1. **Reorganización de interfaz estilo Photoshop (en curso en `feat/ui-photoshop-layout`):**
+   - Paso 1 (hecho): barra inferior unificada (páginas + zoom + guardado + diagnóstico) y lienzo sin pastillas flotantes.
+   - Paso 4 (hecho): dock derecho unificado y plegable (`Propiedades` arriba con rol + texto traducido + OCR siempre visibles y 4 secciones plegables recordadas por globo; `Globos / Capas` abajo en filas compactas, probado a `1366×768`).
+   - Paso 2: barra vertical de herramientas a la izquierda + barra superior contextual de opciones.
+   - Paso 3: barra superior compacta en 1 línea (`Archivo`, `Perfil`, `Compartir` + selector rápido de idiomas + acciones IA claras) y confirmación antes de reemplazar trabajo abierto al subir imágenes.
+   - Paso 5: atajos pulidos (`B = Pincel`, `N = Nuevo Globo`, `P` como alternativa, protección de `Supr`/`Retroceso` en campos editables) + modo **"Ajustar al ancho"** en el zoom para páginas largas tipo webtoon.
+2. **Tarea 6 — Guardado seguro:** imágenes almacenadas como `Blob` en IndexedDB, separadas por página, guardando solo páginas modificadas y migrando sesiones anteriores sin pérdida de datos.
+3. **Tarea 7 — Deshacer / Rehacer (`Ctrl+Z` / `Ctrl+Y`):**
+   - Historial unificado por página para globos, texto, limpieza (`inpaintedImage`) y trazos de pincel.
+   - **Límite de memoria para deshacer imágenes limpiadas:** tope configurable de snapshots raster en memoria (descarte LRU de los más antiguos) para no disparar el consumo de RAM al limpiar capítulos largos.
+4. **Tarea 7b — Selección múltiple de globos (después de Deshacer / Rehacer):**
+   - **Selección:** clic = uno; `Ctrl+clic` = sumar o quitar; `Shift+clic` = rango continuo en la lista de Globos; arrastrar en zona vacía con `Seleccionar` = recuadro (*marquee*); `Ctrl+A` = todos los globos de la página (nunca intercepta `Ctrl+A` dentro de campos de texto); `Esc` = quitar selección.
+   - **Acciones en bloque:** mover, borrar, cambiar rol, cambiar estilo, limpiar y traducir (enviando los seleccionados en una sola petición).
+   - **Reglas de seguridad:** no modificar nunca los globos bloqueados (ni los de capas bloqueadas); cada acción en bloque se deshace con **un solo `Ctrl+Z`**; el texto traducido se sigue editando únicamente de uno en uno.
+5. **Tarea 8 — Herramientas avanzadas de limpieza y retoque:**
+   - **Borrar con IA / Pincel de máscara:** pintar la zona a corregir y relanzar el inpainting IA solo sobre esa máscara.
+   - **Cuentagotas:** muestrear color exacto de la página para pincel o texto.
+   - **Clonar:** clonar textura/fondo de la página para retoques finos.
+   - **Restaurar original:** pincel que recupera píxeles de la página Raw sobre áreas limpiadas.
+
