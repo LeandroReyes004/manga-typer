@@ -32,9 +32,15 @@ __pycache__/
 *.mtyper-key.json
 AUDITORIA_TECNICA_COMPLETA.md
 
-# Local AI model weights & packaged executables
+# Local AI model weights, signing certificates & packaged executables
 *.onnx
 *.exe
+*.pfx
+*.p12
+*.cer
+*.crt
+*.key
+signing.env
 
 # Logs & temporary files
 logs/

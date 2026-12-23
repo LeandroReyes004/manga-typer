@@ -17,6 +17,7 @@
     "desktop:launch": "node electron/launch.cjs",
     "prepare:models": "node scripts/ensure-bundled-models.cjs",
     "desktop:build": "npm run prepare:models && npm run build && electron-builder",
+    "desktop:build:signed": "node scripts/build-signed-win.cjs",
     "bench:ocr": "node scripts/run-benchmark-ocr.cjs",
     "deploy:cf": "npm run build && npx wrangler pages deploy dist --project-name=manga-typer"
   },
@@ -59,6 +60,15 @@
       }
     ],
     "win": {
+      "signtoolOptions": {
+        "signingHashAlgorithms": [
+          "sha256"
+        ],
+        "publisherName": [
+          "Manga Typer Internal"
+        ],
+        "rfc3161TimeStampServer": "http://timestamp.digicert.com"
+      },
       "target": [
         {
           "target": "portable",
