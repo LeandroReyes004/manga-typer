@@ -11,6 +11,7 @@ import { PageNavigatorBar } from './components/PageNavigatorBar';
 import { ProfileManagerModal } from './components/ProfileManagerModal';
 import { RightDockPanel } from './components/RightDockPanel';
 import { ShareTesterModal } from './components/ShareTesterModal';
+import { ToolsSidebar } from './components/ToolsSidebar';
 import type {
   CanvasToolMode,
   IRenderDriver,
@@ -1495,7 +1496,6 @@ export function App() {
         onChangeSourceLang={(lang) => handleChangeAIConfig({ sourceLang: lang })}
         onChangeTargetLang={(lang) => handleChangeAIConfig({ targetLang: lang })}
         toolMode={toolMode}
-        onChangeToolMode={setToolMode}
         autoOcrOnDraw={autoOcrOnDraw}
         onToggleAutoOcrOnDraw={() => setAutoOcrOnDraw((v) => !v)}
         defaultDrawShape={defaultDrawShape}
@@ -1550,8 +1550,10 @@ export function App() {
         </div>
       )}
 
-      {/* Main Studio Workspace: Canvas + Unified Collapsible Right Dock */}
+      {/* Main Studio Workspace: Left Tools Rail + Canvas + Unified Collapsible Right Dock */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
+        <ToolsSidebar toolMode={toolMode} onChangeToolMode={setToolMode} />
+
         <MangaCanvas
           baseImage={baseImage}
           inpaintedImage={inpaintedImage}

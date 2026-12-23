@@ -54,7 +54,6 @@ interface EditorToolbarProps {
   onChangeSourceLang: (lang: SourceLanguageOption) => void;
   onChangeTargetLang: (lang: TargetLanguageOption) => void;
   toolMode: CanvasToolMode;
-  onChangeToolMode: (mode: CanvasToolMode) => void;
   autoOcrOnDraw: boolean;
   onToggleAutoOcrOnDraw: () => void;
   defaultDrawShape: BubbleShape;
@@ -115,7 +114,6 @@ export function EditorToolbar({
   onChangeSourceLang,
   onChangeTargetLang,
   toolMode,
-  onChangeToolMode,
   autoOcrOnDraw,
   onToggleAutoOcrOnDraw,
   defaultDrawShape,
@@ -263,62 +261,6 @@ export function EditorToolbar({
               </option>
             </select>
           </div>
-        </div>
-
-        {/* Tool switcher */}
-        <div className="flex items-center rounded-lg border border-zinc-800 bg-zinc-900/90 p-0.5">
-          <button
-            type="button"
-            onClick={() => onChangeToolMode('select')}
-            title="Seleccionar y redimensionar globos (V)"
-            className={`flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition ${
-              toolMode === 'select'
-                ? 'bg-zinc-800 text-white shadow-xs'
-                : 'text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            <MousePointer2 className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">Seleccionar</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onChangeToolMode('draw-bubble')}
-            title="Dibujar múltiples globos seguidos (N)"
-            className={`flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition ${
-              toolMode === 'draw-bubble'
-                ? 'bg-indigo-600 text-white shadow-xs'
-                : 'text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            <SquarePlus className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">Nuevo Globo</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onChangeToolMode('brush')}
-            title="Pincel manual de limpieza (P)"
-            className={`flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition ${
-              toolMode === 'brush'
-                ? 'bg-emerald-600 text-white shadow-xs'
-                : 'text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            <Paintbrush className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">Pincel</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onChangeToolMode('pan')}
-            title="Mover lienzo (H)"
-            className={`flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition ${
-              toolMode === 'pan'
-                ? 'bg-zinc-800 text-white shadow-xs'
-                : 'text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            <Hand className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">Mover</span>
-          </button>
         </div>
 
         {/* Right actions */}
@@ -598,149 +540,196 @@ export function EditorToolbar({
         </div>
       </header>
 
-      {/* Secondary New Bubble Options Bar */}
-      {toolMode === 'draw-bubble' && (
-        <div className="flex flex-wrap items-center justify-between gap-2 overflow-visible border-t border-zinc-800/80 bg-indigo-950/30 px-3 py-1.5 text-xs">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="shrink-0 text-[11px] font-semibold tracking-wider text-indigo-300 uppercase">
-              Nuevo Globo (N)
-            </span>
+      {/* Contextual Tool Options Bar (always visible, adapts to active left-rail tool) */}
+      <div className="flex min-h-9 flex-wrap items-center justify-between gap-2 overflow-visible border-t border-zinc-800/80 bg-zinc-900/70 px-3 py-1 text-xs">
+        {toolMode === 'select' && (
+          <>
+            <div className="flex items-center gap-2">
+              <span className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-zinc-200 uppercase">
+                <MousePointer2 className="h-3.5 w-3.5 text-indigo-400" />
+                <span>Seleccionar (V)</span>
+              </span>
+              <span className="hidden h-3.5 w-px bg-zinc-800 sm:inline" />
+              <span className="text-[11px] text-zinc-400">
+                Haz clic en un globo para editarlo o arrastra sus bordes para ajustar el texto
+              </span>
+            </div>
+            <div className="hidden items-center gap-2 text-[10px] text-zinc-500 lg:flex">
+              <span>
+                <kbd className="rounded bg-zinc-800 px-1 text-zinc-300">Space</kbd> / Rueda: mover
+                lienzo
+              </span>
+              <span>·</span>
+              <span>
+                <kbd className="rounded bg-zinc-800 px-1 text-zinc-300">Supr</kbd>: borrar globo
+              </span>
+            </div>
+          </>
+        )}
 
-            <button
-              type="button"
-              onClick={onToggleAutoOcrOnDraw}
-              className={`flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
-                autoOcrOnDraw
-                  ? 'border-indigo-500/70 bg-indigo-600/25 text-indigo-100'
-                  : 'border-zinc-700 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              <ScanText className="h-3.5 w-3.5 text-indigo-400" />
-              <span>Auto-OCR al dibujar</span>
-              <span
-                className={`rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+        {toolMode === 'draw-bubble' && (
+          <>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="flex shrink-0 items-center gap-1.5 text-[11px] font-semibold tracking-wider text-indigo-300 uppercase">
+                <SquarePlus className="h-3.5 w-3.5 text-indigo-400" />
+                <span>Nuevo Globo (N)</span>
+              </span>
+
+              <button
+                type="button"
+                onClick={onToggleAutoOcrOnDraw}
+                className={`flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
                   autoOcrOnDraw
-                    ? 'bg-emerald-500/25 text-emerald-300'
-                    : 'bg-zinc-800 text-zinc-500'
+                    ? 'border-indigo-500/70 bg-indigo-600/25 text-indigo-100'
+                    : 'border-zinc-700 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
                 }`}
               >
-                {autoOcrOnDraw ? 'ON' : 'OFF'}
-              </span>
-            </button>
-
-            <div className="flex shrink-0 items-center gap-0.5 rounded-md border border-zinc-800 bg-zinc-950 p-0.5">
-              {QUICK_SHAPES.map((item) => (
-                <button
-                  key={item.shape}
-                  type="button"
-                  onClick={() => onChangeDefaultDrawShape(item.shape)}
-                  className={`rounded px-2 py-0.5 text-[11px] font-medium transition ${
-                    defaultDrawShape === item.shape
-                      ? 'bg-zinc-800 text-white'
-                      : 'text-zinc-400 hover:text-zinc-200'
+                <ScanText className="h-3.5 w-3.5 text-indigo-400" />
+                <span>Auto-OCR al dibujar</span>
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                    autoOcrOnDraw
+                      ? 'bg-emerald-500/25 text-emerald-300'
+                      : 'bg-zinc-800 text-zinc-500'
                   }`}
                 >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-          </div>
+                  {autoOcrOnDraw ? 'ON' : 'OFF'}
+                </span>
+              </button>
 
-          <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-400">
-            {autoOcrOnDraw && (
-              <span className="shrink-0 rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 text-[10px] text-zinc-300">
-                Motor: <strong className="text-indigo-300">{activeOcrLabel}</strong>
-              </span>
-            )}
-            <span className="hidden xl:inline text-[10px] text-zinc-500">
-              Pulsa <kbd className="rounded bg-zinc-800 px-1 text-zinc-300">Esc</kbd> o{' '}
-              <kbd className="rounded bg-zinc-800 px-1 text-zinc-300">V</kbd> para Seleccionar
-            </span>
-          </div>
-        </div>
-      )}
-
-      {/* Secondary Brush Options Bar */}
-      {toolMode === 'brush' && (
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-800/80 bg-zinc-900/80 px-4 py-1.5 text-xs">
-          <div className="flex flex-wrap items-center gap-3">
-            <span className="text-[11px] font-semibold tracking-wider text-emerald-400 uppercase">
-              Pincel · {activeBrushLayerName}
-            </span>
-
-            <div className="flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-950 p-0.5">
-              {BRUSH_MODES.map((item) => (
-                <button
-                  key={item.mode}
-                  type="button"
-                  onClick={() => onChangeBrushConfig({ mode: item.mode })}
-                  className={`flex items-center gap-1.5 rounded px-2 py-0.5 text-[11px] font-medium transition ${
-                    brushConfig.mode === item.mode
-                      ? 'bg-zinc-800 text-white'
-                      : 'text-zinc-400 hover:text-zinc-200'
-                  }`}
-                >
-                  <span className={`h-3 w-3 rounded-full border ${item.swatchClass}`} />
-                  <span>{item.label}</span>
-                </button>
-              ))}
+              <div className="flex shrink-0 items-center gap-0.5 rounded-md border border-zinc-800 bg-zinc-950 p-0.5">
+                {QUICK_SHAPES.map((item) => (
+                  <button
+                    key={item.shape}
+                    type="button"
+                    onClick={() => onChangeDefaultDrawShape(item.shape)}
+                    className={`rounded px-2 py-0.5 text-[11px] font-medium transition ${
+                      defaultDrawShape === item.shape
+                        ? 'bg-zinc-800 text-white'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
-            <label className="flex items-center gap-2 text-[11px] text-zinc-400">
-              <span>Tamaño</span>
-              <input
-                type="range"
-                min={5}
-                max={80}
-                value={brushConfig.size}
-                onChange={(e) => onChangeBrushConfig({ size: Number(e.target.value) })}
-                className="w-24 accent-emerald-500"
-              />
-              <span className="min-w-8 font-mono text-zinc-200">{brushConfig.size}px</span>
-            </label>
-
-            <label className="flex items-center gap-2 text-[11px] text-zinc-400">
-              <span>Opacidad</span>
-              <input
-                type="range"
-                min={15}
-                max={100}
-                value={Math.round(brushConfig.opacity * 100)}
-                onChange={(e) =>
-                  onChangeBrushConfig({ opacity: Number(e.target.value) / 100 })
-                }
-                className="w-20 accent-emerald-500"
-              />
-              <span className="min-w-8 font-mono text-zinc-200">
-                {Math.round(brushConfig.opacity * 100)}%
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-400">
+              {autoOcrOnDraw && (
+                <span className="shrink-0 rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 text-[10px] text-zinc-300">
+                  Motor: <strong className="text-indigo-300">{activeOcrLabel}</strong>
+                </span>
+              )}
+              <span className="hidden text-[10px] text-zinc-500 xl:inline">
+                <kbd className="rounded bg-zinc-800 px-1 text-zinc-300">Esc</kbd> o{' '}
+                <kbd className="rounded bg-zinc-800 px-1 text-zinc-300">V</kbd> para Seleccionar
               </span>
-            </label>
-          </div>
+            </div>
+          </>
+        )}
 
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              disabled={brushStrokeCount === 0}
-              onClick={onUndoBrushStroke}
-              title="Deshacer último trazo en esta capa (Ctrl+Z)"
-              className="flex items-center gap-1 rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-[11px] text-zinc-200 transition hover:bg-zinc-800 disabled:opacity-40"
-            >
-              <Undo2 className="h-3 w-3" />
-              <span>Deshacer ({brushStrokeCount})</span>
-            </button>
-            <button
-              type="button"
-              disabled={brushStrokeCount === 0}
-              onClick={onClearBrushStrokes}
-              title="Limpiar trazos de la capa Pincel activa"
-              className="flex items-center gap-1 rounded border border-zinc-800 bg-zinc-950 px-2 py-1 text-[11px] text-zinc-400 transition hover:border-rose-800 hover:text-rose-300 disabled:opacity-40"
-            >
-              <Trash2 className="h-3 w-3" />
-              <span>Limpiar</span>
-            </button>
-          </div>
-        </div>
-      )}
+        {toolMode === 'brush' && (
+          <>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="flex shrink-0 items-center gap-1.5 text-[11px] font-semibold tracking-wider text-emerald-400 uppercase">
+                <Paintbrush className="h-3.5 w-3.5" />
+                <span>Pincel · {activeBrushLayerName}</span>
+              </span>
+
+              <div className="flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-950 p-0.5">
+                {BRUSH_MODES.map((item) => (
+                  <button
+                    key={item.mode}
+                    type="button"
+                    onClick={() => onChangeBrushConfig({ mode: item.mode })}
+                    className={`flex items-center gap-1.5 rounded px-2 py-0.5 text-[11px] font-medium transition ${
+                      brushConfig.mode === item.mode
+                        ? 'bg-zinc-800 text-white'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    <span className={`h-3 w-3 rounded-full border ${item.swatchClass}`} />
+                    <span>{item.label}</span>
+                  </button>
+                ))}
+              </div>
+
+              <label className="flex items-center gap-1.5 text-[11px] text-zinc-400">
+                <span>Tamaño</span>
+                <input
+                  type="range"
+                  min={5}
+                  max={80}
+                  value={brushConfig.size}
+                  onChange={(e) => onChangeBrushConfig({ size: Number(e.target.value) })}
+                  className="w-20 accent-emerald-500"
+                />
+                <span className="min-w-8 font-mono text-zinc-200">{brushConfig.size}px</span>
+              </label>
+
+              <label className="flex items-center gap-1.5 text-[11px] text-zinc-400">
+                <span>Opacidad</span>
+                <input
+                  type="range"
+                  min={15}
+                  max={100}
+                  value={Math.round(brushConfig.opacity * 100)}
+                  onChange={(e) =>
+                    onChangeBrushConfig({ opacity: Number(e.target.value) / 100 })
+                  }
+                  className="w-18 accent-emerald-500"
+                />
+                <span className="min-w-8 font-mono text-zinc-200">
+                  {Math.round(brushConfig.opacity * 100)}%
+                </span>
+              </label>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={brushStrokeCount === 0}
+                onClick={onUndoBrushStroke}
+                title="Deshacer último trazo en esta capa (Ctrl+Z)"
+                className="flex items-center gap-1 rounded border border-zinc-700 bg-zinc-950 px-2 py-0.5 text-[11px] text-zinc-200 transition hover:bg-zinc-800 disabled:opacity-40"
+              >
+                <Undo2 className="h-3 w-3" />
+                <span>Deshacer ({brushStrokeCount})</span>
+              </button>
+              <button
+                type="button"
+                disabled={brushStrokeCount === 0}
+                onClick={onClearBrushStrokes}
+                title="Limpiar trazos de la capa Pincel activa"
+                className="flex items-center gap-1 rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 text-[11px] text-zinc-400 transition hover:border-rose-800 hover:text-rose-300 disabled:opacity-40"
+              >
+                <Trash2 className="h-3 w-3" />
+                <span>Limpiar</span>
+              </button>
+            </div>
+          </>
+        )}
+
+        {toolMode === 'pan' && (
+          <>
+            <div className="flex items-center gap-2">
+              <span className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-zinc-200 uppercase">
+                <Hand className="h-3.5 w-3.5 text-indigo-400" />
+                <span>Mover Lienzo (H)</span>
+              </span>
+              <span className="hidden h-3.5 w-px bg-zinc-800 sm:inline" />
+              <span className="text-[11px] text-zinc-400">
+                Arrastra la página para desplazarte · Usa la rueda del ratón para hacer zoom
+              </span>
+            </div>
+            <span className="hidden text-[10px] text-zinc-500 lg:inline">
+              Consejo: también puedes mover el lienzo en cualquier herramienta manteniendo{' '}
+              <kbd className="rounded bg-zinc-800 px-1 text-zinc-300">Space</kbd> o el botón central
+            </span>
+          </>
+        )}
+      </div>
     </div>
   );
 }
