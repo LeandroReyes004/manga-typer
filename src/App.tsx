@@ -5,6 +5,7 @@ import {
   type AiImportOverflowItem,
 } from './components/AiImportResponseModal';
 import { AIPipelineModal } from './components/AIPipelineModal';
+import { ChapterBatchCleanSummaryModal } from './components/ChapterBatchCleanSummaryModal';
 import { ChapterBatchSummaryModal } from './components/ChapterBatchSummaryModal';
 import { DesktopFilePickerModal } from './components/DesktopFilePickerModal';
 import {
@@ -19,6 +20,7 @@ import { RightDockPanel } from './components/RightDockPanel';
 import { ShareTesterModal } from './components/ShareTesterModal';
 import { ToolsSidebar } from './components/ToolsSidebar';
 import { TranslationFailureModal } from './components/TranslationFailureModal';
+import { ZipPreExportWarningModal } from './components/ZipPreExportWarningModal';
 import type {
   CanvasToolMode,
   IRenderDriver,
@@ -35,6 +37,19 @@ import {
   type AiImportAnalysis,
   type AiImportUndoRecord,
 } from './core/engine/ai-script-package';
+import {
+  assessPageCleanState,
+  buildChapterCleanAuditSummary,
+  classifyChapterPagesForBatchClean,
+  getEligibleBubblesForClean,
+  inspectChapterBeforeZipExport,
+  mergeCleanedBubbleIds,
+  runChapterBatchClean,
+  type ChapterBatchCleanMode,
+  type ChapterBatchCleanProgress,
+  type ChapterBatchCleanSummary,
+  type ZipPreExportAuditReport,
+} from './core/engine/chapter-batch-clean';
 import {
   buildChapterReadAuditSummary,
   classifyChapterPagesForBatchRead,
@@ -99,6 +114,7 @@ import {
 import { errorMonitor } from './services/error-monitor';
 import {
   createChapterPage,
+  dataUrlToCompactImageSrc,
   exportChapterProjectFile,
   generateChapterId,
   importChapterProjectFile,
@@ -208,8 +224,15 @@ export function App() {
   } | null>(null);
   const [translationFailureReport, setTranslationFailureReport] =
     useState<TranslationFailureReport | null>(null);
+  const [batchCleanProgress, setBatchCleanProgress] =
+    useState<ChapterBatchCleanProgress | null>(null);
+  const [batchCleanSummary, setBatchCleanSummary] =
+    useState<ChapterBatchCleanSummary | null>(null);
+  const [pendingZipAudit, setPendingZipAudit] = useState<ZipPreExportAuditReport | null>(null);
   const batchCancelRef = useRef<boolean>(false);
   const batchRunningRef = useRef<boolean>(false);
+  const batchCleanCancelRef = useRef<boolean>(false);
+  const batchCleanRunningRef = useRef<boolean>(false);
   const [desktopPickerState, setDesktopPickerState] = useState<{
     open: boolean;
     mode: 'replace' | 'append';
@@ -249,6 +272,11 @@ export function App() {
     return c.failedIds.length + c.partialManualIds.length + c.doneZeroBubbleIds.length;
   }, [pages]);
 
+  const chapterCleanReviewCount = useMemo(() => {
+    const c = classifyChapterPagesForBatchClean(pages);
+    return c.failedIds.length + c.reviewIds.length + c.skippedUnsafePageIds.length;
+  }, [pages]);
+
   const showToast = useCallback((text: string, type: 'info' | 'error' = 'info') => {
     setToast({ text, type });
     window.setTimeout(() => {
@@ -281,6 +309,7 @@ export function App() {
   useEffect(() => {
     return () => {
       batchCancelRef.current = true;
+      batchCleanCancelRef.current = true;
       chapterIdRef.current = '__unmounted__';
       orchestratorRef.current.releaseLocalOcrMemory();
     };
@@ -296,10 +325,14 @@ export function App() {
 
   const switchChapterSession = useCallback((nextChapterId: string) => {
     batchCancelRef.current = true;
+    batchCleanCancelRef.current = true;
     chapterIdRef.current = nextChapterId;
     setChapterId(nextChapterId);
     setBatchProgress(null);
     setBatchSummary(null);
+    setBatchCleanProgress(null);
+    setBatchCleanSummary(null);
+    setPendingZipAudit(null);
     setPendingLangWarning(null);
     setPendingAiExport(null);
     setAiImportModalOpen(false);
@@ -1468,16 +1501,34 @@ export function App() {
         isSamplePage,
         (ev) => setPipelineProgress(ev),
       );
+      const skippedUnsafe = orchestratorRef.current.getLastSkippedUnsafeBubbleIds();
+      const skippedUnsafeSet = new Set(skippedUnsafe);
+      const { eligible: eligibleForClean } = getEligibleBubblesForClean(nextBubbles);
+      const cleanedIds = eligibleForClean
+        .map((b) => b.id)
+        .filter((id) => !skippedUnsafeSet.has(id));
+      const compactInpaintSrc = dataUrlToCompactImageSrc(inpaintedUrl);
+
+      const applyPipelinePage = (page: ChapterPage): ChapterPage => {
+        const nextPage: ChapterPage = {
+          ...page,
+          balloons: nextBubbles,
+          inpaintedImage: compactInpaintSrc,
+          cleanedBubbleIds: cleanedIds,
+          cleanError: undefined,
+          cleanSkippedUnsafeIds: skippedUnsafe.length > 0 ? skippedUnsafe : undefined,
+        };
+        const cleanAssessment = assessPageCleanState(nextPage);
+        return {
+          ...nextPage,
+          cleanStatus: cleanAssessment.state === 'no-bubbles' ? 'done' : cleanAssessment.state,
+        };
+      };
+
       const updatedPagesSnapshot = pagesRef.current.map((page) =>
-        page.id === pageId
-          ? { ...page, balloons: nextBubbles, inpaintedImage: inpaintedUrl }
-          : page,
+        page.id === pageId ? applyPipelinePage(page) : page,
       );
-      updatePageById(pageId, (page) => ({
-        ...page,
-        balloons: nextBubbles,
-        inpaintedImage: inpaintedUrl,
-      }));
+      updatePageById(pageId, applyPipelinePage);
       setSelectedBubbleId(nextBubbles[0]?.id ?? null);
       setToolMode('select');
 
@@ -1508,7 +1559,6 @@ export function App() {
         }
       }
 
-      const skippedUnsafe = orchestratorRef.current.getLastSkippedUnsafeBubbleIds();
       if (skippedUnsafe.length > 0) {
         showToast(
           `Pipeline completado, pero ${skippedUnsafe.length} globo(s) no se limpiaron porque no se pudo crear una máscara segura.`,
@@ -1714,7 +1764,9 @@ export function App() {
 
   const requestChapterBatchRead = useCallback(
     (mode: ChapterBatchReadMode, targetPageIds?: string[]) => {
-      if (batchRunningRef.current || pagesRef.current.length === 0) return;
+      if (batchRunningRef.current || batchCleanRunningRef.current || pagesRef.current.length === 0) {
+        return;
+      }
 
       const effectiveLang =
         aiConfig.sourceLang === 'ja' || aiConfig.sourceLang === 'ko'
@@ -1751,6 +1803,238 @@ export function App() {
     );
   }, []);
 
+  const executeChapterBatchClean = useCallback(
+    async (mode: ChapterBatchCleanMode, targetPageIds?: string[]) => {
+      if (
+        batchCleanRunningRef.current ||
+        batchRunningRef.current ||
+        pagesRef.current.length === 0
+      ) {
+        return;
+      }
+
+      const runChapterId = chapterIdRef.current;
+      batchCleanRunningRef.current = true;
+      batchCleanCancelRef.current = false;
+      setBatchCleanSummary(null);
+
+      try {
+        const summary = await runChapterBatchClean<ChapterPage, HTMLImageElement>({
+          mode,
+          targetPageIds,
+          getLatestPages: () => pagesRef.current,
+          isChapterActive: () => chapterIdRef.current === runChapterId,
+          isCancelled: () => batchCleanCancelRef.current,
+          loadImage: (src) => loadImageElement(src),
+          releaseImage: (img) => {
+            img.onload = null;
+            img.onerror = null;
+            img.src = '';
+          },
+          cleanPageBubbles: async ({ rawImage, existingInpaintedImage, targetBubbles }) => {
+            const dataUrl = await orchestratorRef.current.runBubblesInpaint(
+              rawImage,
+              existingInpaintedImage,
+              targetBubbles,
+            );
+            const skippedUnsafeIds = orchestratorRef.current.getLastSkippedUnsafeBubbleIds();
+            return {
+              inpaintedSrc: dataUrlToCompactImageSrc(dataUrl),
+              skippedUnsafeIds,
+            };
+          },
+          applyPageCleanOutcome: (pageId, outcome) => {
+            if (chapterIdRef.current !== runChapterId) return null;
+
+            let supersededBlobUrl: string | null = null;
+
+            const applyToPage = (page: ChapterPage): ChapterPage => {
+              if (!outcome.ok) {
+                return {
+                  ...page,
+                  cleanStatus: 'failed',
+                  cleanError: outcome.error,
+                };
+              }
+              if (
+                page.inpaintedImage &&
+                page.inpaintedImage.startsWith('blob:') &&
+                page.inpaintedImage !== outcome.inpaintedSrc
+              ) {
+                supersededBlobUrl = page.inpaintedImage;
+              }
+              const mergedCleanedIds = mergeCleanedBubbleIds(
+                page.cleanedBubbleIds,
+                outcome.newlyCleanedIds,
+                outcome.wasFullReclean,
+              );
+              const cleanedSet = new Set(mergedCleanedIds);
+              const nextUnsafe = Array.from(
+                new Set([
+                  ...(outcome.wasFullReclean ? [] : (page.cleanSkippedUnsafeIds ?? [])),
+                  ...outcome.skippedUnsafeIds,
+                ]),
+              ).filter((id) => !cleanedSet.has(id));
+
+              const nextPage: ChapterPage = {
+                ...page,
+                inpaintedImage: outcome.inpaintedSrc,
+                cleanedBubbleIds: mergedCleanedIds,
+                cleanError: undefined,
+                cleanSkippedUnsafeIds: nextUnsafe.length > 0 ? nextUnsafe : undefined,
+              };
+              const nextAssessment = assessPageCleanState(nextPage);
+              return {
+                ...nextPage,
+                cleanStatus:
+                  nextAssessment.state === 'no-bubbles' ? 'done' : nextAssessment.state,
+              };
+            };
+
+            const nextSnapshot = pagesRef.current.map((p) =>
+              p.id === pageId ? applyToPage(p) : p,
+            );
+            pagesRef.current = nextSnapshot;
+            setPages((prev) => prev.map((p) => (p.id === pageId ? applyToPage(p) : p)));
+
+            if (supersededBlobUrl) {
+              const urlToRevoke = supersededBlobUrl;
+              window.setTimeout(() => {
+                URL.revokeObjectURL(urlToRevoke);
+              }, 2000);
+            }
+
+            return nextSnapshot;
+          },
+          saveChapterAfterPage: async (pagesSnapshot) => {
+            if (chapterIdRef.current !== runChapterId) return;
+            const now = new Date().toISOString();
+            const res = await saveActiveChapterToIdb({
+              version: 2,
+              chapterId: runChapterId,
+              savedAt: now,
+              chapterTitle: activeProfileRef.current.seriesTitle,
+              profileId: activeProfileRef.current.id,
+              profileSnapshot: activeProfileRef.current,
+              activePageIndex: activePageIndexRef.current,
+              pages: pagesSnapshot,
+            });
+            if (chapterIdRef.current !== runChapterId) return;
+            if (res.ok) {
+              setSessionSavedAt(new Date(now).toLocaleTimeString());
+            } else {
+              errorMonitor.report({
+                level: 'error',
+                source: 'system',
+                message: `Error guardando progreso de limpieza por capítulo: ${res.error}`,
+              });
+            }
+          },
+          onProgress: (prog) => {
+            if (chapterIdRef.current === runChapterId) {
+              setBatchCleanProgress(prog);
+            }
+          },
+        });
+
+        if (chapterIdRef.current !== runChapterId || summary.abortedByChapterChange) {
+          return;
+        }
+
+        const shouldShowModal =
+          summary.failedPages.length > 0 ||
+          summary.reviewPages.length > 0 ||
+          summary.skippedUnsafePages.length > 0 ||
+          summary.cancelled;
+
+        if (shouldShowModal) {
+          setBatchCleanSummary(summary);
+        }
+
+        if (summary.cancelled) {
+          showToast(
+            `Limpieza cancelada (${summary.newlyCleanedPagesCount} páginas guardadas; puedes reanudar luego).`,
+          );
+        } else if (
+          summary.newlyCleanedPagesCount === 0 &&
+          summary.failedPages.length === 0
+        ) {
+          if (summary.reviewPages.length > 0) {
+            showToast(
+              `No hay pendientes nuevos, pero hay ${summary.reviewPages.length} página(s) antigua(s) por revisar.`,
+            );
+          } else {
+            showToast('Todos los globos elegibles del capítulo ya estaban limpios.');
+          }
+        } else {
+          const failNote =
+            summary.failedPages.length > 0
+              ? ` · ${summary.failedPages.length} fallida(s)`
+              : '';
+          showToast(
+            `Limpieza completada: ${summary.newlyCleanedPagesCount} págs. (${summary.newlyCleanedBubblesCount} globos) · ${summary.skippedCount} omitidas${failNote}.`,
+            summary.failedPages.length > 0 ? 'error' : 'info',
+          );
+        }
+      } finally {
+        batchCleanRunningRef.current = false;
+        if (chapterIdRef.current === runChapterId) {
+          setBatchCleanProgress(null);
+        }
+      }
+    },
+    [showToast],
+  );
+
+  const handleCancelChapterBatchClean = useCallback(() => {
+    batchCleanCancelRef.current = true;
+    setBatchCleanProgress((prev) => (prev ? { ...prev, cancelling: true } : prev));
+  }, []);
+
+  const handleOpenBatchCleanSummary = useCallback(() => {
+    setBatchCleanSummary(
+      buildChapterCleanAuditSummary(pagesRef.current, {
+        mode: 'pending',
+        newlyCleanedPagesCount: 0,
+        newlyCleanedBubblesCount: 0,
+        skippedCount: 0,
+        cancelled: false,
+        abortedByChapterChange: false,
+      }),
+    );
+  }, []);
+
+  const handleMarkLegacyPageClean = useCallback(
+    (pageId: string) => {
+      const nextPages = pagesRef.current.map((p) => {
+        if (p.id !== pageId) return p;
+        const { eligible } = getEligibleBubblesForClean(p.balloons);
+        return {
+          ...p,
+          cleanedBubbleIds: eligible.map((b) => b.id),
+          cleanStatus: 'done' as const,
+          cleanError: undefined,
+        };
+      });
+      pagesRef.current = nextPages;
+      setPages(nextPages);
+      setBatchCleanSummary((prev) =>
+        prev
+          ? buildChapterCleanAuditSummary(nextPages, {
+              mode: prev.mode,
+              newlyCleanedPagesCount: prev.newlyCleanedPagesCount,
+              newlyCleanedBubblesCount: prev.newlyCleanedBubblesCount,
+              skippedCount: prev.skippedCount,
+              cancelled: prev.cancelled,
+              abortedByChapterChange: false,
+            })
+          : null,
+      );
+      showToast('Página marcada como revisada y limpia.');
+    },
+    [showToast],
+  );
+
   const handleCleanSingleBubble = useCallback(
     async (bubble: MangaBubble) => {
       if (!activePage || !baseImage) return;
@@ -1767,8 +2051,44 @@ export function App() {
           bubble,
           (ev) => setPipelineProgress(ev),
         );
-        updatePageById(pageId, (page) => ({ ...page, inpaintedImage: cleanedUrl }));
         const skippedUnsafe = orchestratorRef.current.getLastSkippedUnsafeBubbleIds();
+        const compactInpaintSrc = dataUrlToCompactImageSrc(cleanedUrl);
+        updatePageById(pageId, (page) => {
+          const isLegacyUnknown =
+            page.inpaintedImage !== null && page.cleanedBubbleIds === undefined;
+          if (skippedUnsafe.length > 0) {
+            const nextUnsafe = Array.from(
+              new Set([...(page.cleanSkippedUnsafeIds ?? []), ...skippedUnsafe]),
+            );
+            return {
+              ...page,
+              inpaintedImage: compactInpaintSrc,
+              cleanSkippedUnsafeIds: nextUnsafe,
+            };
+          }
+          if (isLegacyUnknown) {
+            // Preserve legacy "por revisar" status because other pre-existing bubbles remain unknown
+            return {
+              ...page,
+              inpaintedImage: compactInpaintSrc,
+              cleanStatus: 'review',
+            };
+          }
+          const nextCleanedIds = mergeCleanedBubbleIds(page.cleanedBubbleIds, [bubble.id], false);
+          const nextUnsafe = (page.cleanSkippedUnsafeIds ?? []).filter((id) => id !== bubble.id);
+          const nextPage: ChapterPage = {
+            ...page,
+            inpaintedImage: compactInpaintSrc,
+            cleanedBubbleIds: nextCleanedIds,
+            cleanError: undefined,
+            cleanSkippedUnsafeIds: nextUnsafe.length > 0 ? nextUnsafe : undefined,
+          };
+          const nextAssessment = assessPageCleanState(nextPage);
+          return {
+            ...nextPage,
+            cleanStatus: nextAssessment.state === 'no-bubbles' ? 'done' : nextAssessment.state,
+          };
+        });
         if (skippedUnsafe.length > 0) {
           showToast(
             'No se pudo crear una máscara segura para este globo; no se limpió para no borrar el marco/fondo.',
@@ -1896,8 +2216,27 @@ export function App() {
             bubbles,
             (ev) => setPipelineProgress(ev),
           );
-          updatePageById(pageId, (page) => ({ ...page, inpaintedImage: cleanedUrl }));
           const skippedUnsafe = orchestratorRef.current.getLastSkippedUnsafeBubbleIds();
+          const skippedUnsafeSet = new Set(skippedUnsafe);
+          const { eligible: eligibleForClean } = getEligibleBubblesForClean(bubbles);
+          const cleanedIds = eligibleForClean
+            .map((b) => b.id)
+            .filter((id) => !skippedUnsafeSet.has(id));
+          const compactInpaintSrc = dataUrlToCompactImageSrc(cleanedUrl);
+          updatePageById(pageId, (page) => {
+            const nextPage: ChapterPage = {
+              ...page,
+              inpaintedImage: compactInpaintSrc,
+              cleanedBubbleIds: cleanedIds,
+              cleanError: undefined,
+              cleanSkippedUnsafeIds: skippedUnsafe.length > 0 ? skippedUnsafe : undefined,
+            };
+            const nextAssessment = assessPageCleanState(nextPage);
+            return {
+              ...nextPage,
+              cleanStatus: nextAssessment.state === 'no-bubbles' ? 'done' : nextAssessment.state,
+            };
+          });
           if (skippedUnsafe.length > 0) {
             const unsafeNums = skippedUnsafe
               .map((sid) => {
@@ -1992,12 +2331,13 @@ export function App() {
     }
   }, [activePage, activeProfile.id, showToast]);
 
-  const handleExportChapterZip = useCallback(async () => {
-    if (pages.length === 0) return;
+  const executeExportChapterZip = useCallback(async () => {
+    const currentPages = pagesRef.current;
+    if (currentPages.length === 0) return;
     setIsExportingZip(true);
     try {
       await exportChapterAsZip({
-        pages,
+        pages: currentPages,
         profile: activeProfile,
         resolvedFonts,
         measurer: measurerRef.current,
@@ -2010,7 +2350,7 @@ export function App() {
           });
         },
       });
-      showToast(`Capítulo ZIP exportado con ${pages.length} páginas en resolución original.`);
+      showToast(`Capítulo ZIP exportado con ${currentPages.length} páginas en resolución original.`);
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : 'Error al exportar el capítulo en ZIP.',
@@ -2020,7 +2360,18 @@ export function App() {
       setIsExportingZip(false);
       setPipelineProgress(null);
     }
-  }, [pages, activeProfile, resolvedFonts, showToast]);
+  }, [activeProfile, resolvedFonts, showToast]);
+
+  const handleExportChapterZip = useCallback(async () => {
+    const currentPages = pagesRef.current;
+    if (currentPages.length === 0) return;
+    const audit = inspectChapterBeforeZipExport(currentPages);
+    if (audit.hasWarnings) {
+      setPendingZipAudit(audit);
+      return;
+    }
+    await executeExportChapterZip();
+  }, [executeExportChapterZip]);
 
   const handleExportProject = useCallback(async () => {
     if (pages.length === 0) return;
@@ -2144,6 +2495,10 @@ export function App() {
         onOpenBatchSummary={
           isNativeDetectorOcrAvailable() ? handleOpenBatchAuditSummary : undefined
         }
+        onRunCleanChapter={() => void executeChapterBatchClean('pending')}
+        isBatchCleaningChapter={batchCleanProgress !== null}
+        chapterCleanReviewCount={chapterCleanReviewCount}
+        onOpenBatchCleanSummary={handleOpenBatchCleanSummary}
         onRunFullPipeline={() => void handleRunFullPipeline()}
         onOpenAIConfig={() => setAiModalOpen(true)}
         onOpenShareTester={() => setShareTesterOpen(true)}
@@ -2193,6 +2548,34 @@ export function App() {
               className="rounded border border-rose-500/50 bg-rose-600/20 px-2 py-0.5 text-[11px] font-medium text-rose-200 transition hover:bg-rose-600/35 disabled:opacity-50"
             >
               {batchProgress.cancelling ? 'Cancelando...' : 'Cancelar'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Batch Chapter Clean Progress Ribbon (with Cancel, non-blocking for live editing) */}
+      {batchCleanProgress && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-800/70 bg-emerald-950/50 px-4 py-1.5 text-xs text-emerald-100">
+          <span className="truncate">
+            {batchCleanProgress.cancelling
+              ? `Cancelando limpieza tras terminar página ${batchCleanProgress.currentPageNumber}/${batchCleanProgress.totalPages} (${batchCleanProgress.fileName})...`
+              : `Limpiando capítulo: página ${batchCleanProgress.currentPageNumber}/${batchCleanProgress.totalPages} (${batchCleanProgress.fileName}) · ${batchCleanProgress.cleanedPagesCount} págs. (${batchCleanProgress.cleanedBubblesCount} globos) · ${batchCleanProgress.skippedCount} omitidas${batchCleanProgress.failedCount > 0 ? ` · ${batchCleanProgress.failedCount} fallidas` : ''}`}
+          </span>
+          <div className="flex shrink-0 items-center gap-2.5">
+            <div className="h-1.5 w-32 overflow-hidden rounded-full bg-emerald-950">
+              <div
+                className="h-full bg-emerald-400 transition-all duration-300"
+                style={{ width: `${batchCleanProgress.percent}%` }}
+              />
+            </div>
+            <span className="font-mono text-[11px]">{batchCleanProgress.percent}%</span>
+            <button
+              type="button"
+              disabled={batchCleanProgress.cancelling}
+              onClick={handleCancelChapterBatchClean}
+              className="rounded border border-rose-500/50 bg-rose-600/20 px-2 py-0.5 text-[11px] font-medium text-rose-200 transition hover:bg-rose-600/35 disabled:opacity-50"
+            >
+              {batchCleanProgress.cancelling ? 'Cancelando...' : 'Cancelar'}
             </button>
           </div>
         </div>
@@ -2378,6 +2761,42 @@ export function App() {
         onRereadSinglePage={(pageId) => {
           setBatchSummary(null);
           requestChapterBatchRead('single-reread', [pageId]);
+        }}
+      />
+
+      {/* Chapter Batch Clean Summary Modal (Failed / Legacy Review / Unsafe Mask Pages) */}
+      <ChapterBatchCleanSummaryModal
+        summary={batchCleanSummary}
+        isBusy={batchCleanProgress !== null || batchProgress !== null}
+        onClose={() => setBatchCleanSummary(null)}
+        onSelectPage={handleSelectPage}
+        onRetryFailed={(ids) => {
+          setBatchCleanSummary(null);
+          void executeChapterBatchClean('retry-failed', ids);
+        }}
+        onMarkLegacyPageClean={handleMarkLegacyPageClean}
+        onRecleanSinglePage={(pageId) => {
+          setBatchCleanSummary(null);
+          void executeChapterBatchClean('single-reclean', [pageId]);
+        }}
+      />
+
+      {/* Pre-ZIP Export Audit Warning Modal (Uncleaned + Legacy Review + Untranslated/Empty Bubbles) */}
+      <ZipPreExportWarningModal
+        audit={pendingZipAudit}
+        onClose={() => setPendingZipAudit(null)}
+        onSelectPage={handleSelectPage}
+        onCleanPending={() => {
+          setPendingZipAudit(null);
+          void executeChapterBatchClean('pending');
+        }}
+        onExportPendingForAi={() => {
+          setPendingZipAudit(null);
+          handleRequestExportForAi(true);
+        }}
+        onExportZipAnyway={() => {
+          setPendingZipAudit(null);
+          void executeExportChapterZip();
         }}
       />
 

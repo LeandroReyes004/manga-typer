@@ -8,6 +8,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { assessPageCleanState } from '../core/engine/chapter-batch-clean';
 import type { ChapterPage } from '../services/project-session-storage';
 import { DiagnosticsMonitor } from './DiagnosticsMonitor';
 
@@ -94,17 +95,32 @@ export function PageNavigatorBar({
                 : page.balloons.length > 0
                   ? 'Con globos manuales (sin leer completa)'
                   : 'Sin leer';
+          const cleanAssessment = assessPageCleanState(page);
+          const cleanLabel =
+            cleanAssessment.state === 'done'
+              ? 'Limpia'
+              : cleanAssessment.state === 'partial'
+                ? `Limpia parcial (${cleanAssessment.cleanedBubbleIds.length}/${cleanAssessment.eligibleBubbleIds.length})`
+                : cleanAssessment.state === 'review'
+                  ? 'Limpieza por revisar (proyecto antiguo)'
+                  : cleanAssessment.state === 'failed'
+                    ? `Error limpieza: ${page.cleanError || 'falló'}`
+                    : cleanAssessment.state === 'no-bubbles'
+                      ? 'Sin globos'
+                      : 'Sin limpiar';
           return (
             <div
               key={page.id}
               onClick={() => onSelectPage(idx)}
-              title={`${idx + 1}. ${page.fileName} (${page.balloons.length} globos · ${statusLabel})`}
+              title={`${idx + 1}. ${page.fileName} (${page.balloons.length} globos · ${statusLabel} · ${cleanLabel})`}
               className={`group relative flex h-10 w-8 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded border transition ${
                 isCurrent
                   ? 'border-indigo-500 ring-1 ring-indigo-500/60'
-                  : status === 'failed'
+                  : status === 'failed' || cleanAssessment.state === 'failed'
                     ? 'border-rose-500/70 opacity-90 hover:border-rose-400'
-                    : 'border-zinc-800 opacity-75 hover:border-zinc-600 hover:opacity-100'
+                    : cleanAssessment.state === 'review'
+                      ? 'border-amber-500/70 opacity-90 hover:border-amber-400'
+                      : 'border-zinc-800 opacity-75 hover:border-zinc-600 hover:opacity-100'
               }`}
             >
               {page.rawImage && (

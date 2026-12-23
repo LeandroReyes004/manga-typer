@@ -502,4 +502,77 @@ describe('per-page Blob persistence, atomic rollback, safe migration & chunked e
     expect(validated.session.pages[59].balloons[0].shape).toBe('cloud');
     expect(validated.session.pages[59].rawImage).toBe(TINY_PNG_DATA_URL);
   });
+
+  it('preserves per-bubble cleanedBubbleIds and leaves legacy inpainted pages with undefined cleanedBubbleIds ("por revisar")', async () => {
+    const mem = createInMemoryAtomicBackend();
+    const ctrl = createChapterPersistenceController(mem.backend);
+
+    const session: ChapterProjectSession = {
+      version: 2,
+      chapterId: 'chap-clean-meta',
+      savedAt: '2026-12-23T16:00:00.000Z',
+      profileId: 'shonen-action',
+      activePageIndex: 0,
+      pages: [
+        // Legacy page: has inpaintedImage, no cleanedBubbleIds
+        createChapterPage('01-legacy.png', TINY_PNG_DATA_URL, {
+          id: 'pg-legacy',
+          inpaintedImage: TINY_PNG_DATA_URL,
+          balloons: [
+            {
+              id: 'b1',
+              bbox: { x: 10, y: 10, width: 100, height: 50 },
+              shape: 'ellipse',
+              role: 'dialogue',
+              sourceText: 'Old',
+              translatedText: 'Viejo',
+            },
+          ],
+        }),
+        // Modern partially cleaned page: knows exact cleanedBubbleIds
+        createChapterPage('02-partial.png', TINY_PNG_DATA_URL, {
+          id: 'pg-partial',
+          inpaintedImage: TINY_PNG_DATA_URL,
+          cleanStatus: 'partial',
+          cleanedBubbleIds: ['b2a'],
+          balloons: [
+            {
+              id: 'b2a',
+              bbox: { x: 10, y: 10, width: 100, height: 50 },
+              shape: 'ellipse',
+              role: 'dialogue',
+              sourceText: 'One',
+              translatedText: 'Uno',
+            },
+            {
+              id: 'b2b',
+              bbox: { x: 10, y: 80, width: 100, height: 50 },
+              shape: 'ellipse',
+              role: 'dialogue',
+              sourceText: 'Two',
+              translatedText: 'Dos',
+            },
+          ],
+        }),
+      ],
+    };
+
+    const saved = await ctrl.save(session);
+    expect(saved.ok).toBe(true);
+
+    const reloaded = await createChapterPersistenceController(mem.backend).load();
+    expect(reloaded.session).not.toBeNull();
+    expect(reloaded.session!.pages[0].inpaintedImage).not.toBeNull();
+    expect(reloaded.session!.pages[0].cleanedBubbleIds).toBeUndefined();
+    expect(reloaded.session!.pages[1].cleanedBubbleIds).toEqual(['b2a']);
+    expect(reloaded.session!.pages[1].cleanStatus).toBe('partial');
+
+    // Also verify .mtyper.json export/import round-trip preserves both states identically
+    const blob = await buildChapterProjectBlob(session);
+    const validated = validateChapterProjectSession(JSON.parse(await blob.text()));
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+    expect(validated.session.pages[0].cleanedBubbleIds).toBeUndefined();
+    expect(validated.session.pages[1].cleanedBubbleIds).toEqual(['b2a']);
+  });
 });

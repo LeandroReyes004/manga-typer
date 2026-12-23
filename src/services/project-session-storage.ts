@@ -1,3 +1,4 @@
+import type { PageCleanStatus } from '../core/engine/chapter-batch-clean';
 import type { PageOcrReadStatus } from '../core/engine/chapter-batch-ocr';
 import {
   BUILTIN_LAYER_IDS,
@@ -41,6 +42,11 @@ export interface ChapterPage {
   isSamplePage?: boolean;
   ocrReadStatus?: PageOcrReadStatus;
   ocrReadError?: string;
+  cleanStatus?: PageCleanStatus;
+  /** Exact bubble IDs cleaned onto `inpaintedImage` (undefined on legacy projects -> "por revisar") */
+  cleanedBubbleIds?: string[];
+  cleanError?: string;
+  cleanSkippedUnsafeIds?: string[];
 }
 
 export interface ChapterProjectSession {
@@ -78,6 +84,10 @@ export interface StoredChapterPageMeta {
   hasInpainted: boolean;
   ocrReadStatus?: PageOcrReadStatus;
   ocrReadError?: string;
+  cleanStatus?: PageCleanStatus;
+  cleanedBubbleIds?: string[];
+  cleanError?: string;
+  cleanSkippedUnsafeIds?: string[];
 }
 
 export type ProjectImportResult =
@@ -144,6 +154,10 @@ export function createChapterPage(
     isSamplePage?: boolean;
     ocrReadStatus?: PageOcrReadStatus;
     ocrReadError?: string;
+    cleanStatus?: PageCleanStatus;
+    cleanedBubbleIds?: string[];
+    cleanError?: string;
+    cleanSkippedUnsafeIds?: string[];
   },
 ): ChapterPage {
   const layers =
@@ -161,6 +175,14 @@ export function createChapterPage(
     isSamplePage: options?.isSamplePage ?? false,
     ...(options?.ocrReadStatus !== undefined ? { ocrReadStatus: options.ocrReadStatus } : {}),
     ...(options?.ocrReadError !== undefined ? { ocrReadError: options.ocrReadError } : {}),
+    ...(options?.cleanStatus !== undefined ? { cleanStatus: options.cleanStatus } : {}),
+    ...(options?.cleanedBubbleIds !== undefined
+      ? { cleanedBubbleIds: options.cleanedBubbleIds }
+      : {}),
+    ...(options?.cleanError !== undefined ? { cleanError: options.cleanError } : {}),
+    ...(options?.cleanSkippedUnsafeIds !== undefined
+      ? { cleanSkippedUnsafeIds: options.cleanSkippedUnsafeIds }
+      : {}),
   };
 }
 
@@ -189,6 +211,22 @@ export function dataUrlToBlob(dataUrl: string): Blob {
     bytes[i] = binary.charCodeAt(i);
   }
   return new Blob([bytes], { type: mime });
+}
+
+/**
+ * Converts a `data:` image URL into a lightweight `blob:` Object URL (when supported)
+ * so batch operations on 60+ pages do not retain huge base64 strings in JS heap.
+ */
+export function dataUrlToCompactImageSrc(src: string): string {
+  if (!src.startsWith('data:')) return src;
+  if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    try {
+      return URL.createObjectURL(dataUrlToBlob(src));
+    } catch {
+      return src;
+    }
+  }
+  return src;
 }
 
 /**
@@ -383,6 +421,10 @@ interface PersistedPageSnapshot {
   isSamplePage?: boolean;
   ocrReadStatus?: PageOcrReadStatus;
   ocrReadError?: string;
+  cleanStatus?: PageCleanStatus;
+  cleanedBubbleIds?: string[];
+  cleanError?: string;
+  cleanSkippedUnsafeIds?: string[];
   rawImage: string;
   inpaintedImage: string | null;
 }
@@ -406,6 +448,14 @@ function toStoredPageMeta(page: ChapterPage): StoredChapterPageMeta {
     hasInpainted: Boolean(page.inpaintedImage),
     ...(page.ocrReadStatus !== undefined ? { ocrReadStatus: page.ocrReadStatus } : {}),
     ...(page.ocrReadError !== undefined ? { ocrReadError: page.ocrReadError } : {}),
+    ...(page.cleanStatus !== undefined ? { cleanStatus: page.cleanStatus } : {}),
+    ...(page.cleanedBubbleIds !== undefined
+      ? { cleanedBubbleIds: page.cleanedBubbleIds }
+      : {}),
+    ...(page.cleanError !== undefined ? { cleanError: page.cleanError } : {}),
+    ...(page.cleanSkippedUnsafeIds !== undefined
+      ? { cleanSkippedUnsafeIds: page.cleanSkippedUnsafeIds }
+      : {}),
   };
 }
 
@@ -421,7 +471,11 @@ function isPageMetaDirty(page: ChapterPage, prev: PersistedPageSnapshot | undefi
     Boolean(prev.isSamplePage) !== Boolean(page.isSamplePage) ||
     Boolean(prev.inpaintedImage) !== Boolean(page.inpaintedImage) ||
     prev.ocrReadStatus !== page.ocrReadStatus ||
-    prev.ocrReadError !== page.ocrReadError
+    prev.ocrReadError !== page.ocrReadError ||
+    prev.cleanStatus !== page.cleanStatus ||
+    prev.cleanedBubbleIds !== page.cleanedBubbleIds ||
+    prev.cleanError !== page.cleanError ||
+    prev.cleanSkippedUnsafeIds !== page.cleanSkippedUnsafeIds
   );
 }
 
@@ -448,6 +502,10 @@ export function createChapterPersistenceController(backend: ChapterStorageBacken
         isSamplePage: p.isSamplePage,
         ocrReadStatus: p.ocrReadStatus,
         ocrReadError: p.ocrReadError,
+        cleanStatus: p.cleanStatus,
+        cleanedBubbleIds: p.cleanedBubbleIds,
+        cleanError: p.cleanError,
+        cleanSkippedUnsafeIds: p.cleanSkippedUnsafeIds,
         rawImage: p.rawImage,
         inpaintedImage: p.inpaintedImage,
       });
@@ -596,6 +654,24 @@ export function createChapterPersistenceController(backend: ChapterStorageBacken
             typeof pageMeta.ocrReadError === 'string' && pageMeta.ocrReadError
               ? pageMeta.ocrReadError
               : undefined,
+          cleanStatus:
+            pageMeta.cleanStatus === 'uncleaned' ||
+            pageMeta.cleanStatus === 'partial' ||
+            pageMeta.cleanStatus === 'done' ||
+            pageMeta.cleanStatus === 'review' ||
+            pageMeta.cleanStatus === 'failed'
+              ? pageMeta.cleanStatus
+              : undefined,
+          cleanedBubbleIds: Array.isArray(pageMeta.cleanedBubbleIds)
+            ? pageMeta.cleanedBubbleIds.filter((id): id is string => typeof id === 'string')
+            : undefined,
+          cleanError:
+            typeof pageMeta.cleanError === 'string' && pageMeta.cleanError
+              ? pageMeta.cleanError
+              : undefined,
+          cleanSkippedUnsafeIds: Array.isArray(pageMeta.cleanSkippedUnsafeIds)
+            ? pageMeta.cleanSkippedUnsafeIds.filter((id): id is string => typeof id === 'string')
+            : undefined,
         }),
       );
     }
@@ -1114,6 +1190,22 @@ export function validateChapterProjectSession(raw: unknown): ProjectImportResult
                 : undefined,
             ocrReadError:
               typeof p.ocrReadError === 'string' && p.ocrReadError ? p.ocrReadError : undefined,
+            cleanStatus:
+              p.cleanStatus === 'uncleaned' ||
+              p.cleanStatus === 'partial' ||
+              p.cleanStatus === 'done' ||
+              p.cleanStatus === 'review' ||
+              p.cleanStatus === 'failed'
+                ? p.cleanStatus
+                : undefined,
+            cleanedBubbleIds: Array.isArray(p.cleanedBubbleIds)
+              ? p.cleanedBubbleIds.filter((id): id is string => typeof id === 'string')
+              : undefined,
+            cleanError:
+              typeof p.cleanError === 'string' && p.cleanError ? p.cleanError : undefined,
+            cleanSkippedUnsafeIds: Array.isArray(p.cleanSkippedUnsafeIds)
+              ? p.cleanSkippedUnsafeIds.filter((id): id is string => typeof id === 'string')
+              : undefined,
           },
         ),
       );
@@ -1231,6 +1323,14 @@ export async function buildChapterProjectBlob(
       isSamplePage: Boolean(page.isSamplePage),
       ...(page.ocrReadStatus !== undefined ? { ocrReadStatus: page.ocrReadStatus } : {}),
       ...(page.ocrReadError !== undefined ? { ocrReadError: page.ocrReadError } : {}),
+      ...(page.cleanStatus !== undefined ? { cleanStatus: page.cleanStatus } : {}),
+      ...(page.cleanedBubbleIds !== undefined
+        ? { cleanedBubbleIds: page.cleanedBubbleIds }
+        : {}),
+      ...(page.cleanError !== undefined ? { cleanError: page.cleanError } : {}),
+      ...(page.cleanSkippedUnsafeIds !== undefined
+        ? { cleanSkippedUnsafeIds: page.cleanSkippedUnsafeIds }
+        : {}),
     });
     parts.push(`${metaPrefix.slice(0, -1)},"rawImage":`);
 

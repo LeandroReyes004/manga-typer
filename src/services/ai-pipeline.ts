@@ -1380,12 +1380,30 @@ export class AIPipelineOrchestrator {
     bubble: MangaBubble,
     onProgress?: (event: PipelineProgressEvent) => void,
   ): Promise<string> {
+    return this.runBubblesInpaint(imageElement, existingInpaintedImage, [bubble], onProgress);
+  }
+
+  /**
+   * Cleans ONLY the specified `targetBubbles` using the exact existing cleaner without modifying
+   * any inpainting/mask algorithm. When `existingInpaintedImage` is provided (partially cleaned page),
+   * previously cleaned bubbles remain intact on the output image.
+   */
+  async runBubblesInpaint(
+    imageElement: HTMLImageElement,
+    existingInpaintedImage: HTMLImageElement | null,
+    targetBubbles: MangaBubble[],
+    onProgress?: (event: PipelineProgressEvent) => void,
+  ): Promise<string> {
     this.lastSkippedUnsafeIds = [];
     if (this.config.mode === 'backend-server') {
       const provider = new BackendInpaintProvider(this.config.serverUrl);
-      return provider.inpaintRegions(existingInpaintedImage ?? imageElement, [bubble], onProgress);
+      return provider.inpaintRegions(
+        existingInpaintedImage ?? imageElement,
+        targetBubbles,
+        onProgress,
+      );
     }
-    const result = await localInpaintService.inpaintBalloons(imageElement, [bubble], {
+    const result = await localInpaintService.inpaintBalloons(imageElement, targetBubbles, {
       engine: this.config.localCleanerEngine,
       smartSkipWhite: this.config.cleanerSmartSkipWhite,
       maskPaddingPx: this.config.cleanerMaskPaddingPx,

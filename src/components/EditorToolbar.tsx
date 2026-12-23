@@ -4,6 +4,7 @@ import {
   BookOpenCheck,
   ChevronDown,
   Download,
+  Eraser,
   FileSpreadsheet,
   FileText,
   FolderOpen,
@@ -80,6 +81,10 @@ interface EditorToolbarProps {
   isBatchReadingChapter?: boolean;
   chapterUnreadSummaryCount?: number;
   onOpenBatchSummary?: () => void;
+  onRunCleanChapter?: () => void;
+  isBatchCleaningChapter?: boolean;
+  chapterCleanReviewCount?: number;
+  onOpenBatchCleanSummary?: () => void;
   onRunFullPipeline: () => void;
   onOpenAIConfig: () => void;
   onOpenShareTester: () => void;
@@ -149,6 +154,10 @@ export function EditorToolbar({
   isBatchReadingChapter = false,
   chapterUnreadSummaryCount = 0,
   onOpenBatchSummary,
+  onRunCleanChapter,
+  isBatchCleaningChapter = false,
+  chapterCleanReviewCount = 0,
+  onOpenBatchCleanSummary,
   onRunFullPipeline,
   onOpenAIConfig,
   onOpenShareTester,
@@ -289,7 +298,7 @@ export function EditorToolbar({
           {onRunAutoDetect && (
             <button
               type="button"
-              disabled={isRunning || isBatchReadingChapter}
+              disabled={isRunning || isBatchReadingChapter || isBatchCleaningChapter}
               onClick={onRunAutoDetect}
               title="Auto-detectar y leer solo la página actual con RapidOCR local (sin API key)"
               className="flex items-center gap-1.5 rounded-md border border-sky-500/45 bg-sky-500/15 px-2.5 py-1.5 text-xs font-semibold text-sky-200 transition hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-55"
@@ -302,7 +311,9 @@ export function EditorToolbar({
           {onRunAutoDetectChapter && (
             <button
               type="button"
-              disabled={isRunning || isBatchReadingChapter || pageCount === 0}
+              disabled={
+                isRunning || isBatchReadingChapter || isBatchCleaningChapter || pageCount === 0
+              }
               onClick={onRunAutoDetectChapter}
               title={`Detectar y leer todas las páginas pendientes del capítulo (${pageCount} págs., 1 por 1, sin API key)`}
               className="flex items-center gap-1.5 rounded-md border border-teal-500/45 bg-teal-500/15 px-2.5 py-1.5 text-xs font-semibold text-teal-200 transition hover:bg-teal-500/25 disabled:cursor-not-allowed disabled:opacity-55"
@@ -316,6 +327,25 @@ export function EditorToolbar({
             </button>
           )}
 
+          {onRunCleanChapter && (
+            <button
+              type="button"
+              disabled={
+                isRunning || isBatchReadingChapter || isBatchCleaningChapter || pageCount === 0
+              }
+              onClick={onRunCleanChapter}
+              title={`Limpiar todos los globos pendientes del capítulo (${pageCount} págs., 1 por 1, sin repetir los ya limpiados ni borrar retoques)`}
+              className="flex items-center gap-1.5 rounded-md border border-emerald-500/45 bg-emerald-500/15 px-2.5 py-1.5 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-55"
+            >
+              {isBatchCleaningChapter ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-300" />
+              ) : (
+                <Eraser className="h-3.5 w-3.5 text-emerald-400" />
+              )}
+              <span className="hidden xl:inline">Limpiar capítulo</span>
+            </button>
+          )}
+
           {onOpenBatchSummary && chapterUnreadSummaryCount > 0 && !isBatchReadingChapter && (
             <button
               type="button"
@@ -323,9 +353,22 @@ export function EditorToolbar({
               title="Ver resumen de páginas fallidas, manuales parciales o con 0 globos"
               className="rounded-md border border-amber-500/40 bg-amber-500/15 px-2 py-1.5 text-[11px] font-medium text-amber-200 transition hover:bg-amber-500/25"
             >
-              Revisión ({chapterUnreadSummaryCount})
+              OCR ({chapterUnreadSummaryCount})
             </button>
           )}
+
+          {onOpenBatchCleanSummary &&
+            chapterCleanReviewCount > 0 &&
+            !isBatchCleaningChapter && (
+              <button
+                type="button"
+                onClick={onOpenBatchCleanSummary}
+                title="Ver resumen de páginas con error de limpieza, antiguas por revisar o máscaras inseguras"
+                className="rounded-md border border-orange-500/40 bg-orange-500/15 px-2 py-1.5 text-[11px] font-medium text-orange-200 transition hover:bg-orange-500/25"
+              >
+                Limpieza ({chapterCleanReviewCount})
+              </button>
+            )}
 
           <button
             type="button"
