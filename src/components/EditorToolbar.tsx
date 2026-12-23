@@ -89,6 +89,8 @@ interface EditorToolbarProps {
   onExportPng: () => void;
   onExportChapterZip: () => void;
   onExportForAi: (onlyPending: boolean) => void;
+  onOpenAiImportModal: () => void;
+  onUndoLastAiImport?: () => void;
   onExportScript: (format: ScriptExportFormat, scope: ScriptExportScope) => void;
   onImportScript: (file: File) => void;
   onExportProject: () => void;
@@ -156,6 +158,8 @@ export function EditorToolbar({
   onExportPng,
   onExportChapterZip,
   onExportForAi,
+  onOpenAiImportModal,
+  onUndoLastAiImport,
   onExportScript,
   onImportScript,
   onExportProject,
@@ -436,6 +440,30 @@ export function EditorToolbar({
                   <FileText className="h-3.5 w-3.5 shrink-0 text-teal-400" />
                   <span>Exportar para IA (.txt) — Solo pendientes</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenAiImportModal();
+                    setScriptMenuOpen(false);
+                  }}
+                  className="mt-1 flex w-full items-center gap-2 rounded-md border border-emerald-500/35 bg-emerald-950/30 px-2 py-1.5 text-left text-xs font-semibold text-emerald-200 hover:bg-emerald-900/40"
+                >
+                  <Upload className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                  <span>Importar respuesta de IA (.txt / pegar)</span>
+                </button>
+                {onUndoLastAiImport && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onUndoLastAiImport();
+                      setScriptMenuOpen(false);
+                    }}
+                    className="mt-1 flex w-full items-center gap-2 rounded-md border border-amber-500/35 bg-amber-950/25 px-2 py-1.5 text-left text-xs font-medium text-amber-200 hover:bg-amber-900/35"
+                  >
+                    <Undo2 className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                    <span>Deshacer última importación IA</span>
+                  </button>
+                )}
 
                 <div className="my-1.5 border-t border-zinc-800" />
                 <div className="px-2 py-1 text-[10px] font-semibold tracking-wider text-zinc-500 uppercase">

@@ -2,11 +2,16 @@ import { describe, expect, it } from 'vitest';
 import shonenPreset from '../../data/presets/shonen-action.json';
 import type { MangaBubble, ProjectProfile } from '../types/project-profile';
 import {
+  analyzeAiTranslationImport,
+  applyAiTranslationImport,
   buildAiTranslationExportTxt,
   ensureStableTranslationCodes,
   inspectChapterForAiExport,
   normalizeSingleLineText,
+  parseAiTranslationResponse,
   sortBubblesInReadingOrder,
+  stripEchoedMetadataPrefixes,
+  undoAiTranslationImport,
   type AiExportPageInput,
 } from './ai-script-package';
 
@@ -226,5 +231,210 @@ describe('ai-script-package (Task 3: Exportar para IA)', () => {
     expect(res.text.indexOf('[YA TRADUCIDO - NO TRADUCIR]')).toBeLessThan(
       res.text.indexOf(`[${pendingCode}]`),
     );
+  });
+
+  it('never uses profile.description as seriesNotes in Exportar para IA', () => {
+    const profileNoNotes: ProjectProfile = {
+      ...(shonenPreset as unknown as ProjectProfile),
+      description: 'Estilo editorial con tipografías WildWords y Comic Neue',
+      seriesNotes: undefined,
+    };
+    const page: AiExportPageInput = {
+      id: 'p-desc',
+      fileName: '01.jpg',
+      ocrReadStatus: 'done',
+      balloons: [makeBubble('b1', 100, 100, 'Hello')],
+    };
+
+    const res = buildAiTranslationExportTxt([page], profileNoNotes);
+    expect(res.text).toContain('Notas de la serie:\n(Sin notas adicionales)');
+    expect(res.text).not.toContain('WildWords');
+  });
+});
+
+describe('ai-script-package (Task 4: Importar respuesta de la IA)', () => {
+  // Condition 1: Strip echoed role labels & [OCR dudoso] without stripping real parenthetical dialogue
+  it('strips echoed (Diálogo), (Texto Flotante / Sin Globo) and [OCR dudoso] while keeping real parenthetical speech', () => {
+    expect(stripEchoedMetadataPrefixes('(Diálogo) ¡Hola!', baseProfile)).toBe('¡Hola!');
+    expect(
+      stripEchoedMetadataPrefixes('(Texto Flotante / Sin Globo) [OCR dudoso] Qué frío...', baseProfile),
+    ).toBe('Qué frío...');
+    expect(
+      stripEchoedMetadataPrefixes('[OCR dudoso] (Grito / Ataque): ¡DETENTE!', baseProfile),
+    ).toBe('¡DETENTE!');
+    // Legitimate parenthetical speech MUST remain intact
+    expect(stripEchoedMetadataPrefixes('(suspiro) Qué cansancio...', baseProfile)).toBe(
+      '(suspiro) Qué cansancio...',
+    );
+  });
+
+  it('parses messy AI output with chatter, markdown, bullets, code fences, multiline translations, and audits missing/extra/empty/duplicates/sameAsSource', () => {
+    const rawPages: AiExportPageInput[] = [
+      {
+        id: 'p1',
+        fileName: '01.jpg',
+        ocrReadStatus: 'done',
+        balloons: [
+          makeBubble('b1', 600, 100, 'Wait right there!'),
+          makeBubble('b2', 100, 120, 'Hello'),
+          makeBubble('b3', 300, 300, 'Run away now'),
+          makeBubble('b4', 300, 500, 'Missing line'),
+          makeBubble('b5', 300, 700, 'Duplicate target'),
+        ],
+      },
+    ];
+
+    const { pages: coded } = ensureStableTranslationCodes(rawPages);
+    const [c1, c2, c3, c4, c5] = coded[0].balloons.map((b) => b.translationCode!);
+
+    const messyResponse = [
+      '¡Claro! Aquí tienes la traducción solicitada:',
+      '',
+      '```text',
+      `=== Página 1 / 1 (01.jpg) ===`,
+      `[YA TRADUCIDO - NO TRADUCIR] (Diálogo) Texto de referencia ignorado`,
+      `- **[${c1}]** (Diálogo) [OCR dudoso] ¡Espera ahí!`,
+      'No des un paso más.',
+      `* [${c2}] - (Texto Flotante / Sin Globo) Hello`,
+      `3. [${c3}]`,
+      `[${c5}] Primera versión`,
+      `[${c5}] Segunda versión`,
+      `[MT-ZZZZZZ] Código inventado por la IA`,
+      '```',
+      '',
+      'Espero que esta traducción te sirva para tu capítulo.',
+    ].join('\n');
+
+    const parsed = parseAiTranslationResponse(messyResponse, baseProfile);
+    const analysis = analyzeAiTranslationImport(coded, parsed);
+
+    // c1 matched multiline & stripped (Diálogo) + [OCR dudoso]
+    const row1 = analysis.candidates.find((c) => c.code === c1)!;
+    expect(row1.willApply).toBe(true);
+    expect(row1.newTranslatedText).toBe('¡Espera ahí!\nNo des un paso más.');
+
+    // c2 matched, stripped (Texto Flotante / Sin Globo), and flagged as sameAsSource ("Hello" === "Hello")
+    const row2 = analysis.candidates.find((c) => c.code === c2)!;
+    expect(row2.willApply).toBe(true);
+    expect(row2.sameAsSource).toBe(true);
+    expect(analysis.sameAsSourceCount).toBe(1);
+
+    // c3 empty -> reported in empty, not applied
+    expect(analysis.empty.map((e) => e.code)).toEqual([c3]);
+    expect(analysis.candidates.find((c) => c.code === c3)?.willApply).toBe(false);
+
+    // c4 missing -> reported in missing
+    expect(analysis.missing.map((m) => m.code)).toEqual([c4]);
+
+    // MT-ZZZZZZ extra -> reported in extra
+    expect(analysis.extra.map((e) => e.code)).toEqual(['MT-ZZZZZZ']);
+
+    // c5 duplicate -> reported in duplicates and skipped by default
+    expect(analysis.duplicates.map((d) => d.code)).toEqual([c5]);
+    expect(analysis.candidates.find((c) => c.code === c5)?.skipReason).toBe('duplicate');
+  });
+
+  // Condition 4: By default do NOT overwrite existing translations, NEVER touch locked bubbles, and NEVER change geometry/shape
+  it('protects existing translations and locked bubbles by default and never alters bubble bbox or shape', () => {
+    const originalBox = { x: 123, y: 456, width: 210, height: 95, rotation: -14 };
+    const rawPages: AiExportPageInput[] = [
+      {
+        id: 'p1',
+        fileName: '01.jpg',
+        ocrReadStatus: 'done',
+        balloons: [
+          makeBubble('b-new', 123, 456, 'New line', {
+            bbox: { ...originalBox },
+            shape: 'spiky',
+          }),
+          makeBubble('b-existing', 200, 200, 'Already done', {
+            translatedText: 'Traducción existente',
+          }),
+          makeBubble('b-locked', 300, 300, 'Locked line', {
+            locked: true,
+          }),
+        ],
+      },
+    ];
+
+    const { pages: coded } = ensureStableTranslationCodes(rawPages);
+    const [cNew, cExisting, cLocked] = coded[0].balloons.map((b) => b.translationCode!);
+
+    const aiReply = [
+      `[${cLocked}] Intento de pisar bloqueado`,
+      `[${cExisting}] Intento de pisar existente`,
+      `[${cNew}] Nueva traducción aplicada`,
+    ].join('\n');
+
+    const parsed = parseAiTranslationResponse(aiReply, baseProfile);
+    // Default options: overwriteExisting = false
+    const analysis = analyzeAiTranslationImport(coded, parsed);
+
+    expect(analysis.willApplyCount).toBe(1);
+    expect(analysis.skippedExistingCount).toBe(1);
+    expect(analysis.skippedLockedCount).toBe(1);
+
+    const applied = applyAiTranslationImport(coded, analysis);
+    expect(applied.appliedCount).toBe(1);
+    expect(applied.pages[0].balloons[0].translatedText).toBe('Nueva traducción aplicada');
+    // Geometry & shape 100% untouched
+    expect(applied.pages[0].balloons[0].bbox).toEqual(originalBox);
+    expect(applied.pages[0].balloons[0].shape).toBe('spiky');
+    // Existing & locked untouched
+    expect(applied.pages[0].balloons[1].translatedText).toBe('Traducción existente');
+    expect(applied.pages[0].balloons[2].translatedText).toBe('');
+
+    // Even when overwriteExisting: true, locked bubbles STILL remain protected
+    const analysisOverwrite = analyzeAiTranslationImport(coded, parsed, {
+      overwriteExisting: true,
+    });
+    expect(analysisOverwrite.willApplyCount).toBe(2);
+    expect(analysisOverwrite.skippedLockedCount).toBe(1);
+    const appliedOverwrite = applyAiTranslationImport(coded, analysisOverwrite);
+    expect(appliedOverwrite.pages[0].balloons[1].translatedText).toBe('Intento de pisar existente');
+    expect(appliedOverwrite.pages[0].balloons[2].translatedText).toBe('');
+  });
+
+  // Condition 5: Undo import reverts untouched bubbles while preserving any bubble edited by the user after importing
+  it('undoes AI import cleanly without overwriting bubbles edited manually after importing', () => {
+    const rawPages: AiExportPageInput[] = [
+      {
+        id: 'p1',
+        fileName: '01.jpg',
+        ocrReadStatus: 'done',
+        balloons: [
+          makeBubble('b1', 100, 100, 'Line 1'),
+          makeBubble('b2', 200, 200, 'Line 2'),
+          makeBubble('b3', 300, 300, 'Line 3'),
+        ],
+      },
+    ];
+
+    const { pages: coded } = ensureStableTranslationCodes(rawPages);
+    const [c1, c2, c3] = coded[0].balloons.map((b) => b.translationCode!);
+
+    const parsed = parseAiTranslationResponse(
+      `[${c1}] Traducción IA 1\n[${c2}] Traducción IA 2\n[${c3}] Traducción IA 3`,
+      baseProfile,
+    );
+    const analysis = analyzeAiTranslationImport(coded, parsed);
+    const applied = applyAiTranslationImport(coded, analysis);
+    expect(applied.appliedCount).toBe(3);
+
+    // User manually edits b2 AFTER importing!
+    const afterManualEdit: AiExportPageInput[] = applied.pages.map((p) => ({
+      ...p,
+      balloons: p.balloons.map((b) =>
+        b.id === 'b2' ? { ...b, translatedText: 'Ajuste manual posterior del usuario' } : b,
+      ),
+    }));
+
+    // Undo import -> b1 and b3 revert to '', while b2 keeps the user's manual post-import edit!
+    const undone = undoAiTranslationImport(afterManualEdit, applied.undoRecord);
+    expect(undone.revertedCount).toBe(2);
+    expect(undone.preservedEditedCount).toBe(1);
+    expect(undone.pages[0].balloons[0].translatedText).toBe('');
+    expect(undone.pages[0].balloons[1].translatedText).toBe('Ajuste manual posterior del usuario');
+    expect(undone.pages[0].balloons[2].translatedText).toBe('');
   });
 });

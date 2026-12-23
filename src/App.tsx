@@ -1,4 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AiImportResponseModal,
+  type AiImportAppliedSummary,
+  type AiImportOverflowItem,
+} from './components/AiImportResponseModal';
 import { AIPipelineModal } from './components/AIPipelineModal';
 import { ChapterBatchSummaryModal } from './components/ChapterBatchSummaryModal';
 import { DesktopFilePickerModal } from './components/DesktopFilePickerModal';
@@ -21,9 +26,13 @@ import type {
 } from './core/drivers/render-driver';
 import { autoFitTextToBubble } from './core/engine/auto-fit';
 import {
+  applyAiTranslationImport,
   buildAiTranslationExportTxt,
   inspectChapterForAiExport,
+  undoAiTranslationImport,
   type AiExportPrecheckReport,
+  type AiImportAnalysis,
+  type AiImportUndoRecord,
 } from './core/engine/ai-script-package';
 import {
   buildChapterReadAuditSummary,
@@ -187,6 +196,11 @@ export function App() {
     onlyPending: boolean;
     report: AiExportPrecheckReport;
   } | null>(null);
+  const [aiImportModalOpen, setAiImportModalOpen] = useState(false);
+  const [lastAiImportUndo, setLastAiImportUndo] = useState<{
+    chapterId: string;
+    record: AiImportUndoRecord;
+  } | null>(null);
   const batchCancelRef = useRef<boolean>(false);
   const batchRunningRef = useRef<boolean>(false);
   const [desktopPickerState, setDesktopPickerState] = useState<{
@@ -281,6 +295,8 @@ export function App() {
     setBatchSummary(null);
     setPendingLangWarning(null);
     setPendingAiExport(null);
+    setAiImportModalOpen(false);
+    setLastAiImportUndo(null);
   }, []);
 
   const handleLoadSamplePage = useCallback(async () => {
@@ -475,6 +491,94 @@ export function App() {
     },
     [executeExportForAi, showToast],
   );
+
+  const handleApplyAiImport = useCallback(
+    (analysis: AiImportAnalysis): AiImportAppliedSummary => {
+      const applied = applyAiTranslationImport(pagesRef.current, analysis);
+      pagesRef.current = applied.pages;
+      setPages(applied.pages);
+
+      if (applied.appliedCount > 0) {
+        setLastAiImportUndo({
+          chapterId: chapterIdRef.current,
+          record: applied.undoRecord,
+        });
+      }
+
+      // Check every newly applied bubble for text overflow using pure auto-fit engine
+      const targetSet = new Set(
+        applied.appliedTargets.map((t) => `${t.pageId}::${t.bubbleId}`),
+      );
+      const measurer = measurerRef.current;
+      const overflowBubbles: AiImportOverflowItem[] = [];
+
+      applied.pages.forEach((page, pageIndex) => {
+        page.balloons.forEach((bubble, bIdx) => {
+          if (!targetSet.has(`${page.id}::${bubble.id}`)) return;
+          const style = resolveBubbleStyle(activeProfile, bubble);
+          const resolvedFamily =
+            resolvedFonts?.[bubble.role]?.resolvedFamily ?? style.font.primaryFamily;
+          const fontStack = buildCanvasFontStack(resolvedFamily, style.font.fallbacks);
+          const layout = autoFitTextToBubble(bubble, style, measurer, {
+            resolvedFontFamily: fontStack,
+          });
+          if (layout.overflow) {
+            overflowBubbles.push({
+              pageIndex,
+              pageNumber: pageIndex + 1,
+              fileName: page.fileName,
+              bubbleId: bubble.id,
+              bubbleNumber: bIdx + 1,
+              code: bubble.translationCode,
+              fontSize: layout.fontSize,
+              translatedText: bubble.translatedText,
+            });
+          }
+        });
+      });
+
+      const remainingPendingCount = inspectChapterForAiExport(applied.pages, {
+        onlyPending: true,
+      }).exportableBubblesCount;
+
+      showToast(
+        overflowBubbles.length > 0
+          ? `Importación IA: ${applied.appliedCount} aplicadas · ${overflowBubbles.length} con desborde de texto.`
+          : `Importación IA: ${applied.appliedCount} traducciones aplicadas correctamente.`,
+        overflowBubbles.length > 0 ? 'error' : 'info',
+      );
+
+      return {
+        appliedCount: applied.appliedCount,
+        skippedLockedCount: applied.skippedLockedCount,
+        skippedExistingCount: applied.skippedExistingCount,
+        remainingPendingCount,
+        overflowBubbles,
+      };
+    },
+    [activeProfile, resolvedFonts, showToast],
+  );
+
+  const handleUndoLastAiImport = useCallback(() => {
+    if (!lastAiImportUndo || lastAiImportUndo.chapterId !== chapterIdRef.current) {
+      showToast('No hay una importación IA reciente que deshacer en este capítulo.', 'error');
+      return;
+    }
+    const res = undoAiTranslationImport(pagesRef.current, lastAiImportUndo.record);
+    pagesRef.current = res.pages;
+    setPages(res.pages);
+    setLastAiImportUndo(null);
+    const preservedNote =
+      res.preservedEditedCount > 0
+        ? ` (${res.preservedEditedCount} editados después se conservaron)`
+        : '';
+    showToast(`Importación IA deshecha: ${res.revertedCount} globos restaurados${preservedNote}.`);
+  }, [lastAiImportUndo, showToast]);
+
+  const handleJumpToBubble = useCallback((pageIndex: number, bubbleId: string) => {
+    setActivePageIndex(pageIndex);
+    setSelectedBubbleId(bubbleId);
+  }, []);
 
   const handleExportScript = useCallback(
     (format: ScriptExportFormat, scope: ScriptExportScope) => {
@@ -1941,6 +2045,12 @@ export function App() {
         onExportPng={() => void handleExportPng()}
         onExportChapterZip={() => void handleExportChapterZip()}
         onExportForAi={handleRequestExportForAi}
+        onOpenAiImportModal={() => setAiImportModalOpen(true)}
+        onUndoLastAiImport={
+          lastAiImportUndo && lastAiImportUndo.chapterId === chapterId
+            ? handleUndoLastAiImport
+            : undefined
+        }
         onExportScript={handleExportScript}
         onImportScript={(file) => void handleImportScript(file)}
         onExportProject={() => void handleExportProject()}
@@ -2157,6 +2267,22 @@ export function App() {
           setBatchSummary(null);
           requestChapterBatchRead('single-reread', [pageId]);
         }}
+      />
+
+      {/* AI External Response Import Modal (Preview + Overflow Report + Undo) */}
+      <AiImportResponseModal
+        open={aiImportModalOpen}
+        pages={pages}
+        profile={activeProfile}
+        onClose={() => setAiImportModalOpen(false)}
+        onApplyImport={handleApplyAiImport}
+        onUndoLastImport={handleUndoLastAiImport}
+        hasUndoAvailable={Boolean(lastAiImportUndo && lastAiImportUndo.chapterId === chapterId)}
+        onExportOnlyPending={() => {
+          setAiImportModalOpen(false);
+          handleRequestExportForAi(true);
+        }}
+        onJumpToBubble={handleJumpToBubble}
       />
 
       {/* Pre-export Warning for Unread Pages & Empty-Text Bubbles */}
