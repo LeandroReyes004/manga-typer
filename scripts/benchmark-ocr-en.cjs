@@ -33,9 +33,10 @@ function parseArgs(argv) {
     maxSide: 384,
     maxUpscale: 2.0,
     minShortSide: 0,
-    cropPad: 4,
-    linePadX: 0.45,
-    linePadY: 0.25,
+    cropPad: 8,
+    linePadX: 0.6,
+    linePadY: 0.45,
+    saveCropsDir: '',
   };
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -52,19 +53,74 @@ function parseArgs(argv) {
     else if (a === '--crop-pad' && next) { args.cropPad = Number(next); i += 1; }
     else if (a === '--line-pad-x' && next) { args.linePadX = Number(next); i += 1; }
     else if (a === '--line-pad-y' && next) { args.linePadY = Number(next); i += 1; }
+    else if (a === '--save-crops' && next) { args.saveCropsDir = next; i += 1; }
   }
   return args;
 }
 
-function normalizeText(s) {
-  return String(s || '')
+function normalizeText(s, lang = 'en') {
+  const nfc = String(s || '').normalize('NFC');
+  const base = nfc
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/[’‘`]/g, "'")
     .replace(/[“”]/g, '"')
     .replace(/…/g, '...')
     .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase();
+    .trim();
+  return lang === 'en' ? base.toLowerCase() : base;
+}
+
+function stripSpacesAndPunct(s, lang = 'en') {
+  return normalizeText(s, lang).replace(/[\s\p{P}\p{S}]+/gu, '');
+}
+
+function stripPunctOnly(s, lang = 'en') {
+  return normalizeText(s, lang)
+    .replace(/[\p{P}\p{S}]+/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractPunctOnly(s, lang = 'en') {
+  return normalizeText(s, lang).replace(/[^\p{P}\p{S}]+/gu, '');
+}
+
+/**
+ * Separates character errors cleanly into:
+ *  - letterDist / letterRef: Hangul / alphabetic / digit edits only (ignoring spaces & punctuation)
+ *  - spaceDist: space insertion/deletion errors (comparing without punctuation, minus letter edits)
+ *  - punctDist: punctuation errors (missing `...`, `.`, `,`, `?`, `!`, etc.)
+ */
+function decomposeTextErrors(expected, actual, lang = 'en') {
+  const expFull = normalizeText(expected, lang);
+  const actFull = normalizeText(actual, lang);
+  const fullDist = levenshtein(expFull, actFull);
+
+  const expLetters = stripSpacesAndPunct(expected, lang);
+  const actLetters = stripSpacesAndPunct(actual, lang);
+  const letterDist = levenshtein(expLetters, actLetters);
+
+  const expNoPunct = stripPunctOnly(expected, lang);
+  const actNoPunct = stripPunctOnly(actual, lang);
+  const noPunctDist = levenshtein(expNoPunct, actNoPunct);
+  const spaceDist = Math.max(0, noPunctDist - letterDist);
+
+  const expPunct = extractPunctOnly(expected, lang);
+  const actPunct = extractPunctOnly(actual, lang);
+  const punctDist = levenshtein(expPunct, actPunct);
+
+  return {
+    expFull,
+    actFull,
+    fullDist,
+    fullRefLen: Math.max(1, expFull.length),
+    letterDist,
+    letterRefLen: Math.max(1, expLetters.length),
+    spaceDist,
+    spaceRefCount: (expNoPunct.match(/ /g) || []).length,
+    punctDist,
+    punctRefLen: expPunct.length,
+  };
 }
 
 function levenshtein(a, b) {
@@ -134,11 +190,16 @@ function loadDataset(dirPath, explicitLayout, valCountArg) {
 
   const imageMap = buildImageLookup(dirPath);
   const allPages = [];
+  const excludedItems = [];
+  const undetectedSfx = [];
 
   for (const lf of layoutFiles) {
     const raw = JSON.parse(fs.readFileSync(lf, 'utf8'));
     if (!raw || raw.kind !== 'manga-typer-script-layout' || !Array.isArray(raw.pages)) {
       continue;
+    }
+    if (Array.isArray(raw.undetectedSfx)) {
+      undetectedSfx.push(...raw.undetectedSfx);
     }
     for (const p of raw.pages) {
       const fileName = String(p.fileName || '').trim();
@@ -148,10 +209,19 @@ function loadDataset(dirPath, explicitLayout, valCountArg) {
         console.warn(`[AVISO] Imagen no encontrada para página "${fileName}" en ${dirPath} — omitida.`);
         continue;
       }
-      const items = (Array.isArray(p.items) ? p.items : [])
-        .filter((it) => it && it.bbox && String(it.sourceText || '').trim().length > 0)
-        .map((it, idx) => ({
-          id: `${fileName}#${it.bubbleNumber ?? idx + 1}`,
+      const rawItems = Array.isArray(p.items) ? p.items : [];
+      const items = [];
+      rawItems.forEach((it, idx) => {
+        if (!it || !it.bbox) return;
+        const label = it.code ? `${fileName}#${it.bubbleNumber ?? idx + 1}[${it.code}]` : `${fileName}#${it.bubbleNumber ?? idx + 1}`;
+        if (it.excludeFromBenchmark) {
+          excludedItems.push({ id: label, reason: it.excludeReason || 'excluido' });
+          return;
+        }
+        if (String(it.sourceText || '').trim().length === 0) return;
+        items.push({
+          id: label,
+          code: it.code || '',
           pageFile: fileName,
           bubbleNumber: it.bubbleNumber ?? idx + 1,
           role: it.role || 'dialogue',
@@ -159,7 +229,8 @@ function loadDataset(dirPath, explicitLayout, valCountArg) {
           expectedText: String(it.sourceText || '').trim(),
           layoutImageWidth: Number(p.imageWidth) || 0,
           layoutImageHeight: Number(p.imageHeight) || 0,
-        }));
+        });
+      });
       if (items.length > 0) {
         allPages.push({ fileName, imagePath, items });
       }
@@ -181,7 +252,7 @@ function loadDataset(dirPath, explicitLayout, valCountArg) {
   const devPages = valCount > 0 ? allPages.slice(0, allPages.length - valCount) : allPages;
   const valPages = valCount > 0 ? allPages.slice(allPages.length - valCount) : [];
 
-  return { layoutFiles, allPages, devPages, valPages };
+  return { layoutFiles, allPages, devPages, valPages, excludedItems, undetectedSfx };
 }
 
 function countSpecificConfusions(expected, actual) {
@@ -362,8 +433,15 @@ async function evaluateConfig(userDataPath, win, pages, cropCache, lang, cfg) {
 
   let exactNorm = 0;
   let exactStrict = 0;
+  let exactLetters = 0;
   let totalEditDist = 0;
   let totalRefChars = 0;
+  let totalLetterDist = 0;
+  let totalLetterRefChars = 0;
+  let totalSpaceDist = 0;
+  let totalSpaceRef = 0;
+  let totalPunctDist = 0;
+  let totalPunctRef = 0;
   let emptyCount = 0;
   let rkTotal = 0;
   let ilTotal = 0;
@@ -373,19 +451,26 @@ async function evaluateConfig(userDataPath, win, pages, cropCache, lang, cfg) {
   for (const res of ocrResults) {
     const meta = itemMeta.get(res.id);
     if (!meta) continue;
-    const expectedNorm = normalizeText(meta.expectedText);
-    const actualNorm = normalizeText(res.text);
-    const dist = levenshtein(expectedNorm, actualNorm);
-    const refLen = Math.max(1, expectedNorm.length);
-    const cer = dist / refLen;
-    const conf = countSpecificConfusions(meta.expectedText, res.text || '');
+    const dec = decomposeTextErrors(meta.expectedText, res.text || '', lang);
+    const cer = dec.fullDist / dec.fullRefLen;
+    const letterCer = dec.letterDist / dec.letterRefLen;
+    const conf = lang === 'en' ? countSpecificConfusions(meta.expectedText, res.text || '') : { rk: 0, il: 0, t1: 0 };
 
-    if (expectedNorm === actualNorm) exactNorm += 1;
-    if (meta.expectedText.trim() === String(res.text || '').trim()) exactStrict += 1;
-    if (!actualNorm) emptyCount += 1;
+    if (dec.expFull === dec.actFull) exactNorm += 1;
+    if (meta.expectedText.normalize('NFC').trim() === String(res.text || '').normalize('NFC').trim()) {
+      exactStrict += 1;
+    }
+    if (dec.letterDist === 0) exactLetters += 1;
+    if (!dec.actFull) emptyCount += 1;
 
-    totalEditDist += dist;
-    totalRefChars += refLen;
+    totalEditDist += dec.fullDist;
+    totalRefChars += dec.fullRefLen;
+    totalLetterDist += dec.letterDist;
+    totalLetterRefChars += dec.letterRefLen;
+    totalSpaceDist += dec.spaceDist;
+    totalSpaceRef += dec.spaceRefCount;
+    totalPunctDist += dec.punctDist;
+    totalPunctRef += dec.punctRefLen;
     rkTotal += conf.rk;
     ilTotal += conf.il;
     t1Total += conf.t1;
@@ -396,16 +481,22 @@ async function evaluateConfig(userDataPath, win, pages, cropCache, lang, cfg) {
       expected: meta.expectedText,
       actual: res.text || '',
       confidence: Number(res.confidence || 0),
-      dist,
+      dist: dec.fullDist,
       cer,
-      exact: expectedNorm === actualNorm,
-      anomaly: hasEnglishTextAnomaly(res.text || ''),
+      letterDist: dec.letterDist,
+      letterCer,
+      spaceDist: dec.spaceDist,
+      punctDist: dec.punctDist,
+      exact: dec.expFull === dec.actFull,
+      exactLetters: dec.letterDist === 0,
+      anomaly: lang === 'en' ? hasEnglishTextAnomaly(res.text || '') : !dec.actFull,
       confusions: conf,
     });
   }
 
   const totalBubbles = rows.length;
   const overallCer = totalRefChars > 0 ? totalEditDist / totalRefChars : 0;
+  const overallLetterCer = totalLetterRefChars > 0 ? totalLetterDist / totalLetterRefChars : 0;
 
   return {
     name: cfg.name,
@@ -413,10 +504,18 @@ async function evaluateConfig(userDataPath, win, pages, cropCache, lang, cfg) {
     totalBubbles,
     exactNorm,
     exactStrict,
+    exactLetters,
     exactRate: totalBubbles > 0 ? exactNorm / totalBubbles : 0,
     cer: overallCer,
+    letterCer: overallLetterCer,
     totalEditDist,
     totalRefChars,
+    totalLetterDist,
+    totalLetterRefChars,
+    totalSpaceDist,
+    totalSpaceRef,
+    totalPunctDist,
+    totalPunctRef,
     emptyCount,
     rkTotal,
     ilTotal,
@@ -484,35 +583,44 @@ app.whenReady().then(async () => {
     const cropCache = new Map();
 
     const baselineCfg = {
-      name: 'Baseline actual (384, pad=4)',
-      maxSide: 384,
-      maxUpscale: 2.0,
-      minShortSide: 0,
-      cropPad: 4,
-      linePadX: 0.45,
-      linePadY: 0.25,
+      name: `Baseline app actual (${args.lang.toUpperCase()} · maxSide=384, cropPad=8, linePad=0.60/0.45)`,
+      maxSide: args.maxSide,
+      maxUpscale: args.maxUpscale,
+      minShortSide: args.minShortSide,
+      cropPad: args.cropPad,
+      linePadX: args.linePadX,
+      linePadY: args.linePadY,
     };
+
+    if (dataset.excludedItems.length > 0) {
+      console.log(`Excluidos de la medición (${dataset.excludedItems.length}): ${dataset.excludedItems.map((e) => `${e.id} (${e.reason})`).join(', ')}`);
+    }
+    if (dataset.undetectedSfx.length > 0) {
+      console.log(`SFX no detectados (contados aparte, ${dataset.undetectedSfx.length}): ${dataset.undetectedSfx.map((s) => `${s.pageFile}:${s.text}`).join(', ')}`);
+    }
 
     if (args.mode === 'baseline') {
       const res = await evaluateConfig(userDataPath, win, targetPages, cropCache, args.lang, baselineCfg);
-      console.log('\n=== LÍNEA BASE RAPIDOCR ACTUAL (DEV) ===');
+      console.log(`\n=== LÍNEA BASE RAPIDOCR ACTUAL (${args.lang.toUpperCase()} · SOLO DEV) ===`);
       console.log(`Globos exactos (normalizado): ${res.exactNorm}/${res.totalBubbles} (${(res.exactRate * 100).toFixed(1)}%)`);
+      console.log(`Globos exactos en letras:     ${res.exactLetters}/${res.totalBubbles} (${((res.exactLetters / Math.max(1, res.totalBubbles)) * 100).toFixed(1)}%)`);
       console.log(`Globos exactos (estricto):    ${res.exactStrict}/${res.totalBubbles}`);
-      console.log(`Error por carácter (CER):     ${(res.cer * 100).toFixed(2)}% (${res.totalEditDist} ediciones / ${res.totalRefChars} chars)`);
-      console.log(`Confusiones específicas:      R↔K=${res.rkTotal} | I↔L/1=${res.ilTotal} | T↔1=${res.t1Total}`);
+      console.log(`CER total (todo):             ${(res.cer * 100).toFixed(2)}% (${res.totalEditDist} ediciones / ${res.totalRefChars} chars)`);
+      console.log(`CER letras (sin esp/punt):    ${(res.letterCer * 100).toFixed(2)}% (${res.totalLetterDist} ediciones / ${res.totalLetterRefChars} letras)`);
+      console.log(`Errores de espacios:          ${res.totalSpaceDist} (sobre ${res.totalSpaceRef} espacios de referencia)`);
+      console.log(`Errores de puntuación:        ${res.totalPunctDist} (sobre ${res.totalPunctRef} signos de referencia)`);
+      if (args.lang === 'en') {
+        console.log(`Confusiones específicas:      R↔K=${res.rkTotal} | I↔L/1=${res.ilTotal} | T↔1=${res.t1Total}`);
+      }
       console.log(`Lecturas vacías:              ${res.emptyCount}`);
       console.log(`Tiempo total:                 ${Math.round(res.elapsedMs)} ms (${Math.round(res.msPerBubble)} ms/globo)`);
 
-      const worst = [...res.rows].filter((r) => !r.exact).sort((a, b) => b.cer - a.cer);
-      if (worst.length > 0) {
-        console.log(`\n=== LECTURAS CON ERRORES (${worst.length}/${res.totalBubbles}) ===`);
-        for (const w of worst) {
-          console.log(
-            `- ${w.id} [${w.role}] conf=${w.confidence.toFixed(2)} CER=${(w.cer * 100).toFixed(0)}% (R/K:${w.confusions.rk} I/L:${w.confusions.il} T/1:${w.confusions.t1})`,
-          );
-          console.log(`    Esperado: "${w.expected}"`);
-          console.log(`    Leído:    "${w.actual}"`);
-        }
+      console.log('\n| Globo | Rol | Conf | Letras | Esp. | Punt. | Esperado | Leído |');
+      console.log('| :--- | :--- | :---: | :---: | :---: | :---: | :--- | :--- |');
+      for (const r of res.rows) {
+        console.log(
+          `| ${r.id} | ${r.role} | ${r.confidence.toFixed(2)} | ${r.letterDist} | ${r.spaceDist} | ${r.punctDist} | ${r.expected.replace(/\|/g, '\\|')} | ${r.actual.replace(/\|/g, '\\|')} |`,
+        );
       }
       printThresholdAnalysis(res.rows);
     } else if (args.mode === 'sweep') {

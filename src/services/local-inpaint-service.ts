@@ -13,6 +13,7 @@ import {
   type OnnxInpaintModelId,
 } from './local-inpaint-models';
 import { detectTextLinesForBubblesNative } from './native-detector-ocr-service';
+import type { SourceLanguageOption } from './gemini-text-translator';
 import type {
   InpaintCropJob,
   InpaintCropResult,
@@ -1483,6 +1484,7 @@ export class LocalInpaintService {
       smartSkipWhite: boolean;
       maskPaddingPx?: number;
       maskMode?: CleanerMaskMode;
+      sourceLang?: SourceLanguageOption;
       existingInpaintedImage?: HTMLImageElement | null;
       onProgress?: (progress: LocalInpaintProgress) => void;
     },
@@ -1567,6 +1569,7 @@ export class LocalInpaintService {
                   (!bubble.ocrLineBoxes || bubble.ocrLineBoxes.length === 0),
               )
               .map(({ bubble }) => bubble),
+            options.sourceLang,
           )
         : new Map<string, BoundingBox[]>();
 

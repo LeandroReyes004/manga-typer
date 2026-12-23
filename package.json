@@ -15,7 +15,8 @@
     "preview": "vite preview",
     "desktop": "npm run build && node electron/launch.cjs",
     "desktop:launch": "node electron/launch.cjs",
-    "desktop:build": "npm run build && electron-builder",
+    "prepare:models": "node scripts/ensure-bundled-models.cjs",
+    "desktop:build": "npm run prepare:models && npm run build && electron-builder",
     "bench:ocr": "node scripts/run-benchmark-ocr.cjs",
     "deploy:cf": "npm run build && npx wrangler pages deploy dist --project-name=manga-typer"
   },
@@ -34,6 +35,7 @@
       "dist/**/*",
       "electron/**/*",
       "!electron/launch.cjs",
+      "!electron/bundled-models/**/*",
       "package.json",
       "!node_modules/onnxruntime-web/**/*",
       "!node_modules/konva/**/*",
@@ -45,6 +47,16 @@
       "!node_modules/onnxruntime-node/bin/napi-v*/darwin/**/*",
       "!node_modules/onnxruntime-node/bin/napi-v*/linux/**/*",
       "!node_modules/onnxruntime-node/bin/napi-v*/win32/arm64/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "electron/bundled-models/ppocr-v5-mobile-det.onnx",
+        "to": "models/ppocr-v5-mobile-det.onnx"
+      },
+      {
+        "from": "THIRD_PARTY_LICENSES.md",
+        "to": "THIRD_PARTY_LICENSES.md"
+      }
     ],
     "win": {
       "target": [

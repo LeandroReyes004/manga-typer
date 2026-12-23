@@ -552,6 +552,7 @@ export class LocalOnnxInpaintProvider implements IInpaintProvider {
   private readonly smartSkipWhite: boolean;
   private readonly maskPaddingPx: number;
   private readonly maskMode: CleanerMaskMode;
+  private readonly sourceLang?: SourceLanguageOption;
   private readonly onSkippedUnsafe?: (ids: string[]) => void;
 
   constructor(
@@ -560,11 +561,13 @@ export class LocalOnnxInpaintProvider implements IInpaintProvider {
     maskPaddingPx = 10,
     maskMode: CleanerMaskMode = 'text-smart',
     onSkippedUnsafe?: (ids: string[]) => void,
+    sourceLang?: SourceLanguageOption,
   ) {
     this.engine = engine;
     this.smartSkipWhite = smartSkipWhite;
     this.maskPaddingPx = maskPaddingPx;
     this.maskMode = maskMode;
+    this.sourceLang = sourceLang;
     this.onSkippedUnsafe = onSkippedUnsafe;
     this.name =
       engine === 'lama-manga-fp16'
@@ -586,6 +589,7 @@ export class LocalOnnxInpaintProvider implements IInpaintProvider {
       smartSkipWhite: this.smartSkipWhite,
       maskPaddingPx: this.maskPaddingPx,
       maskMode: this.maskMode,
+      sourceLang: this.sourceLang,
       onProgress: (p) =>
         onProgress?.({
           stage: 'inpaint',
@@ -976,6 +980,7 @@ export class AIPipelineOrchestrator {
       (skippedIds) => {
         this.lastSkippedUnsafeIds = skippedIds;
       },
+      this.config.sourceLang,
     );
   }
 
@@ -1408,6 +1413,7 @@ export class AIPipelineOrchestrator {
       smartSkipWhite: this.config.cleanerSmartSkipWhite,
       maskPaddingPx: this.config.cleanerMaskPaddingPx,
       maskMode: this.config.cleanerMaskMode,
+      sourceLang: this.config.sourceLang,
       existingInpaintedImage,
       onProgress: (p) =>
         onProgress?.({
