@@ -1,0 +1,740 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Guía del equipo · Instalar certificado Manga Typer Internal</title>
+  <style>
+    :root {
+      --bg: #f5f7fb;
+      --card: #ffffff;
+      --ink: #172033;
+      --muted: #4b5873;
+      --border: #dfe6f2;
+      --accent: #2563eb;
+      --accent-dark: #1d4ed8;
+      --accent-soft: #eaf1ff;
+      --ok: #15803d;
+      --ok-soft: #ecfdf3;
+      --warn-bg: #fff7ed;
+      --warn-border: #fed7aa;
+      --warn-ink: #9a3412;
+      --code-bg: #0f172a;
+      --code-ink: #f1f5f9;
+      --shadow: 0 10px 30px rgba(15, 23, 42, 0.06);
+      --radius: 18px;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    body {
+      margin: 0;
+      padding: 36px 20px 64px;
+      background:
+        radial-gradient(circle at 12% 0%, #e5efff 0%, transparent 40%),
+        radial-gradient(circle at 90% 10%, #eef4ff 0%, transparent 38%),
+        var(--bg);
+      color: var(--ink);
+      font-family: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+      font-size: 18px;
+      line-height: 1.7;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .wrap {
+      max-width: 860px;
+      margin: 0 auto;
+    }
+
+    header.hero {
+      background: linear-gradient(135deg, #1e3a8a 0%, #2563eb 100%);
+      color: #ffffff;
+      border-radius: 22px;
+      padding: 38px 36px 34px;
+      box-shadow: 0 18px 40px rgba(37, 99, 235, 0.22);
+      margin-bottom: 28px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: rgba(255, 255, 255, 0.16);
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      border-radius: 999px;
+      padding: 6px 14px;
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      margin-bottom: 16px;
+    }
+
+    .hero h1 {
+      margin: 0 0 12px;
+      font-size: clamp(28px, 4vw, 38px);
+      line-height: 1.2;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+    }
+
+    .hero p {
+      margin: 0;
+      font-size: 19px;
+      line-height: 1.6;
+      color: rgba(255, 255, 255, 0.92);
+      max-width: 680px;
+    }
+
+    .quick-nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin: 22px 0 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .quick-nav a {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      text-decoration: none;
+      color: #ffffff;
+      background: rgba(255, 255, 255, 0.14);
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      padding: 8px 14px;
+      border-radius: 12px;
+      font-size: 15px;
+      font-weight: 600;
+      transition: background 0.15s ease, transform 0.15s ease;
+    }
+
+    .quick-nav a:hover {
+      background: rgba(255, 255, 255, 0.25);
+      transform: translateY(-1px);
+    }
+
+    section.step-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 32px 34px;
+      margin-bottom: 24px;
+      box-shadow: var(--shadow);
+    }
+
+    .step-header {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      margin-bottom: 18px;
+    }
+
+    .step-num {
+      flex: 0 0 56px;
+      width: 56px;
+      height: 56px;
+      border-radius: 16px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 26px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border: 2px solid #cfe0ff;
+    }
+
+    .step-title-group h2 {
+      margin: 0;
+      font-size: 25px;
+      line-height: 1.25;
+      font-weight: 800;
+      color: var(--ink);
+    }
+
+    .step-subtitle {
+      margin: 4px 0 0;
+      font-size: 15px;
+      color: var(--muted);
+      font-weight: 500;
+    }
+
+    p {
+      margin: 0 0 16px;
+    }
+
+    p:last-child {
+      margin-bottom: 0;
+    }
+
+    .callout {
+      border-radius: 14px;
+      padding: 18px 20px;
+      margin: 20px 0 0;
+      font-size: 17px;
+      line-height: 1.65;
+    }
+
+    .callout.warn {
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      color: var(--warn-ink);
+    }
+
+    .callout.tip {
+      background: var(--accent-soft);
+      border: 1px solid #c7dcff;
+      color: #1e3a8a;
+    }
+
+    .callout.ok {
+      background: var(--ok-soft);
+      border: 1px solid #bbf7d0;
+      color: #14532d;
+    }
+
+    .callout strong {
+      font-weight: 700;
+    }
+
+    ol.clicks {
+      margin: 18px 0 0;
+      padding: 0;
+      list-style: none;
+      counter-reset: item;
+      display: grid;
+      gap: 14px;
+    }
+
+    ol.clicks li {
+      counter-increment: item;
+      display: grid;
+      grid-template-columns: 38px 1fr;
+      gap: 14px;
+      align-items: start;
+      background: #f8fafd;
+      border: 1px solid #e6edf7;
+      border-radius: 14px;
+      padding: 16px 18px;
+    }
+
+    ol.clicks li::before {
+      content: counter(item);
+      width: 38px;
+      height: 38px;
+      border-radius: 999px;
+      background: var(--accent);
+      color: #ffffff;
+      font-size: 18px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-top: 2px;
+    }
+
+    .inline-code {
+      font-family: Consolas, "Cascadia Mono", ui-monospace, monospace;
+      font-size: 0.9em;
+      background: #eef2f9;
+      border: 1px solid #d7e0ef;
+      color: #0f172a;
+      padding: 2px 8px;
+      border-radius: 7px;
+      word-break: break-word;
+    }
+
+    kbd {
+      font-family: "Segoe UI", system-ui, sans-serif;
+      font-size: 0.88em;
+      font-weight: 700;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-bottom-width: 3px;
+      border-radius: 7px;
+      padding: 2px 8px;
+      color: #0f172a;
+    }
+
+    /* Visual Windows Dialog Mockups */
+    .visual-box {
+      margin: 24px 0 6px;
+      background: #f1f5fb;
+      border: 1px solid #d9e3f2;
+      border-radius: 16px;
+      padding: 20px;
+    }
+
+    .visual-caption {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--muted);
+      margin: 0 0 14px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .visual-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 16px;
+      align-items: start;
+    }
+
+    .visual-grid svg {
+      width: 100%;
+      height: auto;
+      display: block;
+      border-radius: 10px;
+      box-shadow: 0 10px 24px rgba(15, 23, 42, 0.12);
+    }
+
+    /* PowerShell Copy Card */
+    .code-box {
+      margin-top: 18px;
+      background: var(--code-bg);
+      color: var(--code-ink);
+      border-radius: 14px;
+      overflow: hidden;
+      border: 1px solid #1e293b;
+    }
+
+    .code-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 16px;
+      background: #172136;
+      border-bottom: 1px solid #26344f;
+      font-size: 14px;
+      color: #cbd5e1;
+      font-weight: 600;
+    }
+
+    .copy-btn {
+      appearance: none;
+      border: 0;
+      border-radius: 10px;
+      background: var(--accent);
+      color: #ffffff;
+      font-family: inherit;
+      font-size: 15px;
+      font-weight: 700;
+      padding: 9px 16px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      transition: background 0.15s ease, transform 0.1s ease;
+    }
+
+    .copy-btn:hover {
+      background: var(--accent-dark);
+    }
+
+    .copy-btn:active {
+      transform: scale(0.98);
+    }
+
+    .copy-btn.copied {
+      background: var(--ok);
+    }
+
+    pre {
+      margin: 0;
+      padding: 18px 20px;
+      overflow-x: auto;
+      font-family: Consolas, "Cascadia Mono", ui-monospace, monospace;
+      font-size: 15px;
+      line-height: 1.65;
+      color: #e2e8f0;
+    }
+
+    footer.note {
+      background: #eef2f8;
+      border: 1px solid #d7e0ef;
+      border-radius: 16px;
+      padding: 22px 26px;
+      color: var(--muted);
+      font-size: 16px;
+      line-height: 1.65;
+      display: flex;
+      gap: 14px;
+      align-items: flex-start;
+    }
+
+    footer.note .note-icon {
+      flex: 0 0 auto;
+      font-size: 22px;
+      line-height: 1.3;
+    }
+
+    @media (max-width: 640px) {
+      body {
+        padding: 18px 12px 44px;
+        font-size: 17px;
+      }
+      header.hero,
+      section.step-card {
+        padding: 24px 20px;
+      }
+      .step-header {
+        gap: 14px;
+      }
+      .step-num {
+        flex: 0 0 46px;
+        width: 46px;
+        height: 46px;
+        font-size: 22px;
+      }
+      .step-title-group h2 {
+        font-size: 22px;
+      }
+    }
+
+    @media print {
+      body {
+        background: #ffffff;
+        padding: 0;
+      }
+      header.hero,
+      section.step-card {
+        box-shadow: none;
+        break-inside: avoid;
+      }
+      .copy-btn,
+      .quick-nav {
+        display: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="hero">
+      <div class="badge">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+          <path d="m9 12 2 2 4-4"></path>
+        </svg>
+        Guía interna del equipo · Windows
+      </div>
+      <h1>Cómo instalar el certificado de Manga Typer Internal</h1>
+      <p>
+        Sigue estos pasos una sola vez en tu computadora para que Windows reconozca el programa de nuestro equipo y no muestre el aviso de <strong>«Editor desconocido»</strong>.
+      </p>
+      <ul class="quick-nav">
+        <li><a href="#paso-1">1. Qué es</a></li>
+        <li><a href="#paso-2">2. Instalar en 4 clics</a></li>
+        <li><a href="#paso-3">3. PowerShell</a></li>
+        <li><a href="#paso-4">4. Comprobar</a></li>
+        <li><a href="#paso-5">5. Desinstalar</a></li>
+      </ul>
+    </header>
+
+    <!-- PASO 1 -->
+    <section class="step-card" id="paso-1">
+      <div class="step-header">
+        <div class="step-num" aria-hidden="true">1</div>
+        <div class="step-title-group">
+          <h2>Qué es y por qué aparece el aviso de Windows</h2>
+          <p class="step-subtitle">Lo básico en menos de 30 segundos</p>
+        </div>
+      </div>
+
+      <p>
+        Cuando abres un programa <span class="inline-code">.exe</span> que no fue comprado a una gran empresa, Windows muestra <strong>«Editor desconocido»</strong> porque todavía no conoce al autor.
+      </p>
+      <p>
+        Para nuestro equipo, firmamos el programa con un <strong>certificado interno</strong> llamado <strong>Manga Typer Internal</strong>. Al instalar el archivo público <span class="inline-code">manga-typer-internal-public.cer</span> en tu PC:
+      </p>
+      <ol class="clicks">
+        <li>
+          <div>Windows reconoce que el programa viene realmente de <strong>Manga Typer Internal</strong> y deja de marcarlo como editor desconocido.</div>
+        </li>
+        <li>
+          <div>Si alguien llegara a alterar aunque sea una mínima parte del <span class="inline-code">.exe</span>, Windows lo detecta automáticamente como <strong>firma inválida</strong>.</div>
+        </li>
+      </ol>
+
+      <div class="callout warn">
+        <strong>Importante sobre el archivo que recibes:</strong> el único archivo que se comparte al equipo es <span class="inline-code">manga-typer-internal-public.cer</span> (el certificado público). Nunca se comparte el archivo privado <span class="inline-code">.pfx</span> ni su contraseña.
+      </div>
+    </section>
+
+    <!-- PASO 2 -->
+    <section class="step-card" id="paso-2">
+      <div class="step-header">
+        <div class="step-num" aria-hidden="true">2</div>
+        <div class="step-title-group">
+          <h2>Instalar el certificado .cer en 4 clics</h2>
+          <p class="step-subtitle">Método recomendado · Toma menos de 1 minuto</p>
+        </div>
+      </div>
+
+      <p>
+        Ubica el archivo <span class="inline-code">manga-typer-internal-public.cer</span> que te compartieron y haz lo siguiente:
+      </p>
+
+      <ol class="clicks">
+        <li>
+          <div><strong>Haz doble clic</strong> sobre <span class="inline-code">manga-typer-internal-public.cer</span>. Se abrirá la ventana <em>Certificado</em> de Windows.</div>
+        </li>
+        <li>
+          <div>Pulsa el botón <strong>Instalar certificado...</strong> (está en la parte inferior de la pestaña <em>General</em>).</div>
+        </li>
+        <li>
+          <div>Deja marcado <strong>Usuario actual</strong> (no pide contraseña de administrador) y pulsa <strong>Siguiente</strong>. <em>(Si quieres aplicarlo a todas las cuentas de esa PC, elige Equipo local.)</em></div>
+        </li>
+        <li>
+          <div>
+            Marca <strong>Colocar todos los certificados en el siguiente almacén</strong> → pulsa <strong>Examinar...</strong> → elige <strong>Entidades de certificación raíz de confianza</strong> → pulsa <strong>Aceptar</strong> → <strong>Siguiente</strong> → <strong>Finalizar</strong>.
+            <br />Cuando Windows pregunte si confías en <strong>Manga Typer Internal</strong>, pulsa <strong>Sí</strong>.
+          </div>
+        </li>
+      </ol>
+
+      <!-- Captura ilustrativa inline (sin dependencias externas) -->
+      <div class="visual-box">
+        <p class="visual-caption">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="3"></rect>
+            <circle cx="9" cy="9" r="1.5"></circle>
+            <path d="m21 15-5-5L5 21"></path>
+          </svg>
+          Dónde pulsar en las ventanas de Windows:
+        </p>
+        <div class="visual-grid">
+          <!-- Ventana 1: Certificado -> Instalar certificado... -->
+          <svg viewBox="0 0 420 310" role="img" aria-label="Ventana Certificado de Windows destacando el botón Instalar certificado">
+            <rect x="0" y="0" width="420" height="310" rx="10" fill="#f3f4f6" stroke="#cbd5e1" stroke-width="2" />
+            <!-- Title bar -->
+            <rect x="1" y="1" width="418" height="34" rx="9" fill="#ffffff" />
+            <rect x="1" y="25" width="418" height="10" fill="#ffffff" />
+            <line x1="1" y1="35" x2="419" y2="35" stroke="#e2e8f0" />
+            <text x="16" y="23" font-family="Segoe UI, sans-serif" font-size="13" font-weight="600" fill="#1e293b">Certificado</text>
+            <text x="394" y="23" font-family="Segoe UI, sans-serif" font-size="14" fill="#64748b">✕</text>
+            <!-- Tabs -->
+            <rect x="18" y="46" width="76" height="24" rx="4" fill="#ffffff" stroke="#cbd5e1" />
+            <text x="34" y="62" font-family="Segoe UI, sans-serif" font-size="12" font-weight="700" fill="#0f172a">General</text>
+            <rect x="97" y="49" width="66" height="21" rx="3" fill="#e8edf5" />
+            <text x="110" y="63" font-family="Segoe UI, sans-serif" font-size="11.5" fill="#475569">Detalles</text>
+            <rect x="166" y="49" width="136" height="21" rx="3" fill="#e8edf5" />
+            <text x="176" y="63" font-family="Segoe UI, sans-serif" font-size="11.5" fill="#475569">Ruta de certificación</text>
+            <!-- Inner white panel -->
+            <rect x="18" y="69" width="384" height="196" rx="4" fill="#ffffff" stroke="#cbd5e1" />
+            <!-- Cert icon -->
+            <rect x="34" y="84" width="32" height="26" rx="4" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.5" />
+            <line x1="40" y1="93" x2="60" y2="93" stroke="#3b82f6" stroke-width="2" />
+            <line x1="40" y1="100" x2="54" y2="100" stroke="#93c5fd" stroke-width="2" />
+            <text x="76" y="102" font-family="Segoe UI, sans-serif" font-size="14" font-weight="700" fill="#0f172a">Información del certificado</text>
+            <line x1="34" y1="120" x2="386" y2="120" stroke="#e2e8f0" />
+            <text x="36" y="143" font-family="Segoe UI, sans-serif" font-size="12" fill="#334155">Emitido para:  Manga Typer Internal</text>
+            <text x="36" y="164" font-family="Segoe UI, sans-serif" font-size="12" fill="#334155">Emitido por:   Manga Typer Internal</text>
+            <text x="36" y="185" font-family="Segoe UI, sans-serif" font-size="12" fill="#334155">Válido hasta:  23/12/2031</text>
+
+            <!-- Highlighted "Instalar certificado..." button -->
+            <rect x="122" y="216" width="166" height="36" rx="7" fill="#eff6ff" stroke="#ef4444" stroke-width="3" />
+            <rect x="128" y="222" width="154" height="24" rx="4" fill="#2563eb" />
+            <text x="205" y="238" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="12" font-weight="700" fill="#ffffff">Instalar certificado...</text>
+
+            <!-- Callout tag -->
+            <rect x="24" y="221" width="88" height="26" rx="13" fill="#ef4444" />
+            <text x="68" y="238" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="11.5" font-weight="700" fill="#ffffff">PULSA AQUÍ</text>
+            <path d="M112 234 L121 234" stroke="#ef4444" stroke-width="3" />
+
+            <!-- Footer OK button -->
+            <rect x="322" y="274" width="80" height="26" rx="4" fill="#e2e8f0" stroke="#cbd5e1" />
+            <text x="362" y="291" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="12" fill="#334155">Aceptar</text>
+          </svg>
+
+          <!-- Ventana 2: Asistente -> Entidades de certificación raíz de confianza -->
+          <svg viewBox="0 0 420 310" role="img" aria-label="Asistente para importación de certificados destacando Entidades de certificación raíz de confianza">
+            <rect x="0" y="0" width="420" height="310" rx="10" fill="#f3f4f6" stroke="#cbd5e1" stroke-width="2" />
+            <!-- Title bar -->
+            <rect x="1" y="1" width="418" height="34" rx="9" fill="#ffffff" />
+            <rect x="1" y="25" width="418" height="10" fill="#ffffff" />
+            <line x1="1" y1="35" x2="419" y2="35" stroke="#e2e8f0" />
+            <text x="16" y="23" font-family="Segoe UI, sans-serif" font-size="12.5" font-weight="600" fill="#1e293b">Asistente para importación de certificados</text>
+            <!-- White header -->
+            <rect x="1" y="36" width="418" height="44" fill="#ffffff" />
+            <text x="18" y="55" font-family="Segoe UI, sans-serif" font-size="13.5" font-weight="700" fill="#0f172a">Almacén de certificados</text>
+            <text x="18" y="72" font-family="Segoe UI, sans-serif" font-size="11.5" fill="#475569">Elige dónde guardar el certificado público:</text>
+            <line x1="1" y1="80" x2="419" y2="80" stroke="#e2e8f0" />
+
+            <!-- Radio 1 -->
+            <circle cx="30" cy="106" r="6" fill="#ffffff" stroke="#94a3b8" stroke-width="1.8" />
+            <text x="44" y="110" font-family="Segoe UI, sans-serif" font-size="11.5" fill="#64748b">Seleccionar automáticamente el almacén...</text>
+
+            <!-- Radio 2 selected -->
+            <circle cx="30" cy="136" r="6" fill="#ffffff" stroke="#2563eb" stroke-width="2" />
+            <circle cx="30" cy="136" r="3" fill="#2563eb" />
+            <text x="44" y="140" font-family="Segoe UI, sans-serif" font-size="12" font-weight="700" fill="#0f172a">Colocar todos los certificados en el siguiente almacén</text>
+
+            <!-- Highlighted Store Box -->
+            <rect x="38" y="154" width="356" height="58" rx="8" fill="#eff6ff" stroke="#ef4444" stroke-width="2.5" />
+            <text x="50" y="172" font-family="Segoe UI, sans-serif" font-size="11" font-weight="700" fill="#ef4444">ELIGE ESTE ALMACÉN EN «EXAMINAR...»:</text>
+            <rect x="50" y="179" width="248" height="24" rx="4" fill="#ffffff" stroke="#93c5fd" />
+            <text x="58" y="195" font-family="Segoe UI, sans-serif" font-size="11" font-weight="700" fill="#1e3a8a">Entidades de certificación raíz de confianza</text>
+            <rect x="306" y="179" width="78" height="24" rx="4" fill="#2563eb" />
+            <text x="345" y="195" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="11" font-weight="700" fill="#ffffff">Examinar...</text>
+
+            <!-- Helper note -->
+            <text x="38" y="234" font-family="Segoe UI, sans-serif" font-size="11.5" fill="#475569">Después pulsa «Siguiente» → «Finalizar» → «Sí».</text>
+
+            <!-- Footer buttons -->
+            <line x1="1" y1="262" x2="419" y2="262" stroke="#cbd5e1" />
+            <rect x="218" y="274" width="84" height="26" rx="4" fill="#2563eb" />
+            <text x="260" y="291" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="12" font-weight="700" fill="#ffffff">Siguiente &gt;</text>
+            <rect x="312" y="274" width="86" height="26" rx="4" fill="#e2e8f0" stroke="#cbd5e1" />
+            <text x="355" y="291" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="12" fill="#334155">Cancelar</text>
+          </svg>
+        </div>
+      </div>
+
+      <div class="callout tip">
+        <strong>Opcional (recomendado):</strong> para evitar avisos adicionales al abrir archivos bajados de internet, repite los mismos 4 pasos eligiendo esta vez el almacén <strong>Editores de confianza</strong>.
+      </div>
+    </section>
+
+    <!-- PASO 3 -->
+    <section class="step-card" id="paso-3">
+      <div class="step-header">
+        <div class="step-num" aria-hidden="true">3</div>
+        <div class="step-title-group">
+          <h2>Alternativa rápida en PowerShell</h2>
+          <p class="step-subtitle">Si prefieres pegar un comando en vez de hacer clics</p>
+        </div>
+      </div>
+
+      <p>
+        Abre <strong>PowerShell</strong> dentro de la carpeta donde guardaste <span class="inline-code">manga-typer-internal-public.cer</span>, pega el comando y pulsa <kbd>Enter</kbd> (Windows te pedirá confirmar con <strong>Sí</strong>):
+      </p>
+
+      <div class="code-box">
+        <div class="code-bar">
+          <span>PowerShell (Usuario actual · sin permisos de administrador)</span>
+          <button type="button" class="copy-btn" id="copyPsBtn" onclick="copyPowerShellCommand()">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+            </svg>
+            <span id="copyPsLabel">Copiar comando</span>
+          </button>
+        </div>
+        <pre id="psCommand">Import-Certificate -FilePath .\manga-typer-internal-public.cer -CertStoreLocation Cert:\CurrentUser\Root
+Import-Certificate -FilePath .\manga-typer-internal-public.cer -CertStoreLocation Cert:\CurrentUser\TrustedPublisher</pre>
+      </div>
+    </section>
+
+    <!-- PASO 4 -->
+    <section class="step-card" id="paso-4">
+      <div class="step-header">
+        <div class="step-num" aria-hidden="true">4</div>
+        <div class="step-title-group">
+          <h2>Cómo comprobar que quedó bien instalado</h2>
+          <p class="step-subtitle">Verificación en 10 segundos</p>
+        </div>
+      </div>
+
+      <ol class="clicks">
+        <li>
+          <div>Haz <strong>clic derecho</strong> sobre <span class="inline-code">Manga-Typer-AI-Editor-v0.1.0-Portable.exe</span> y elige <strong>Propiedades</strong>.</div>
+        </li>
+        <li>
+          <div>Abre la pestaña <strong>Firmas digitales</strong>.</div>
+        </li>
+        <li>
+          <div>Haz clic en <strong>Manga Typer Internal</strong> y pulsa el botón <strong>Detalles</strong>.</div>
+        </li>
+      </ol>
+
+      <div class="callout ok">
+        <strong>Listo:</strong> en la parte superior debe decir exactamente <strong>«Esta firma digital es correcta.»</strong>
+      </div>
+
+      <div class="callout tip">
+        <strong>Si bajaste el .exe por chat o navegador:</strong> la primera vez Windows puede marcarlo como archivo descargado. En <em>Propiedades → pestaña General</em>, marca la casilla <strong>Desbloquear</strong> (abajo a la derecha) y pulsa <strong>Aceptar</strong>.
+      </div>
+    </section>
+
+    <!-- PASO 5 -->
+    <section class="step-card" id="paso-5">
+      <div class="step-header">
+        <div class="step-num" aria-hidden="true">5</div>
+        <div class="step-title-group">
+          <h2>Cómo desinstalarlo</h2>
+          <p class="step-subtitle">Si alguna vez dejas de usar el programa en esa PC</p>
+        </div>
+      </div>
+
+      <ol class="clicks">
+        <li>
+          <div>Pulsa las teclas <kbd>Win</kbd> + <kbd>R</kbd>, escribe <span class="inline-code">certmgr.msc</span> y pulsa <kbd>Enter</kbd>.</div>
+        </li>
+        <li>
+          <div>En el menú izquierdo abre <strong>Entidades de certificación raíz de confianza → Certificados</strong>.</div>
+        </li>
+        <li>
+          <div>Busca <strong>Manga Typer Internal</strong>, haz clic derecho y elige <strong>Eliminar</strong>. <em>(Si también lo instalaste en <strong>Editores de confianza → Certificados</strong>, bórralo también de ahí.)</em></div>
+        </li>
+      </ol>
+    </section>
+
+    <footer class="note">
+      <div class="note-icon" aria-hidden="true">ℹ️</div>
+      <div>
+        <strong>Nota importante:</strong> este certificado autofirmado es <strong>solo para uso interno del equipo</strong>. No reemplaza un certificado comercial oficial si más adelante el programa se distribuye o vende al público general.
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    function copyPowerShellCommand() {
+      var text = document.getElementById('psCommand').textContent.trim();
+      var btn = document.getElementById('copyPsBtn');
+      var label = document.getElementById('copyPsLabel');
+
+      function markCopied() {
+        btn.classList.add('copied');
+        label.textContent = '¡Comando copiado!';
+        setTimeout(function () {
+          btn.classList.remove('copied');
+          label.textContent = 'Copiar comando';
+        }, 2200);
+      }
+
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(text).then(markCopied, fallbackCopy);
+      } else {
+        fallbackCopy();
+      }
+
+      function fallbackCopy() {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          document.execCommand('copy');
+          markCopied();
+        } finally {
+          document.body.removeChild(ta);
+        }
+      }
+    }
+  </script>
+</body>
+</html>

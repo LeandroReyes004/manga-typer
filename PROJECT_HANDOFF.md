@@ -1,8 +1,58 @@
 # Manga Typer & AI Editor — Documentación Técnica y Handoff
 
-> **Estado del proyecto:** Activo y desplegado en producción en Cloudflare Pages (`https://manga-typer.pages.dev`).  
-> **Repositorio:** `https://github.com/LeandroReyes004/manga-typer.git`  
-> **Última actualización:** Diciembre 2026
+> **Rama activa de desarrollo:** `feat/ui-photoshop-layout` (mantener `main` estable hasta cerrar las tareas pendientes).  
+> **Repositorio GitHub (privado):** `https://github.com/LeandroReyes004/manga-typer.git`  
+> **Producción Web (Cloudflare Pages):** `https://manga-typer.pages.dev`  
+> **Tests actuales:** `21` archivos / `91` pruebas (`npm test`) · `npm run typecheck:core` · `npm run build`
+
+---
+
+## 0. Guía Rápida para Continuar en Otra PC (Estado Actual y Conexiones)
+
+### Cómo bajar y arrancar el proyecto en casa
+```bash
+git clone https://github.com/LeandroReyes004/manga-typer.git
+cd manga-typer
+git fetch origin
+git checkout feat/ui-photoshop-layout
+git pull origin feat/ui-photoshop-layout
+
+npm install
+npm run prepare:models   # Descarga y verifica por SHA-256 el modelo coreano empaquetado (4.6 MB)
+npm test                 # Debe pasar: 21 archivos, 91 tests
+npm run desktop          # Compila y abre la app de escritorio Electron
+```
+
+### Conexiones y servicios externos que usa el proyecto
+| Conexión / Servicio | Para qué se usa | Cómo se autentica / dónde vive la clave |
+| --- | --- | --- |
+| **Google Gemini (`gemini-3.5-flash-lite`)** | Traducción en lote por página y Vision Recortes (`src/services/gemini-text-translator.ts`) | API Key del usuario en **Ajustes (`⚙`) → `localStorage`** (nunca en Git ni en `#tester` / `.mtyper-key.json`) |
+| **NVIDIA NIM (`/nvidia-api/*`)** | **Solo pruebas** (proxy en `vite.config.ts`, `electron/main.cjs` y `functions/nvidia-api/[[path]].ts`) | API Key en **Ajustes (`⚙`) → `localStorage`** (no usar para trabajo real) |
+| **HuggingFace (descarga automática ONNX)** | Modelos locales nativos en `electron/native-detector-ocr.cjs` y `electron/native-inpaint.cjs` (`comic-detector`, `ppocr-v4-det`, `ppocr-v5-mobile-det` verificado por SHA-256, `ppocr-en/ko/ja-rec`, `lama-manga-fp16`). Ver licencias en `THIRD_PARTY_LICENSES.md` | Público sin clave; se cachean en `%APPDATA%\manga-typer-ai-editor\models\` (y `ppocr-v5-mobile-det.onnx` se empaqueta en el `.exe` vía `npm run prepare:models`) |
+| **DigiCert RFC 3161 (`http://timestamp.digicert.com`)** | Sello de tiempo SHA-256 al firmar el `.exe` con `npm run desktop:build:signed` | Público sin clave (solo usado al generar `.exe` firmado) |
+| **GitHub (`LeandroReyes004/manga-typer`)** | Código fuente y ramas (`main` y `feat/ui-photoshop-layout`) | Credenciales de Git / GitHub de tu cuenta |
+| **Cloudflare Pages (`manga-typer.pages.dev`)** | Despliegue web opcional (`npm run deploy:cf`) | Sesión de `wrangler` en tu PC (opcional; la app principal es escritorio Electron) |
+
+### Archivos privados que NO están en Git (copiar aparte si los necesitas en casa)
+1. **Certificado de firma interna de Windows:** carpeta `C:\Users\leandro.reyes\.manga-typer-codesign\` (`manga-typer-internal.pfx`, `signing.env` y `manga-typer-internal-public.cer`). Si quieres generar `.exe` firmados en tu casa, cópiala en `%USERPROFILE%\.manga-typer-codesign\` y revisa que `WIN_CSC_LINK` dentro de `signing.env` apunte a la ruta de tu usuario en casa. Para tu equipo se comparte **solo** `manga-typer-internal-public.cer` + `GUIA_CERTIFICADO_EQUIPO.html`.
+2. **Tu clave API de Gemini:** se introduce directamente en `⚙ Ajustes` dentro de la app.
+3. **Páginas de prueba OCR:** `C:\pst\ocr-pruebas\` (inglés y `coreano\val`). Nunca se suben al repo.
+4. **Auditoría interna:** `AUDITORIA_TECNICA_COMPLETA.md` (excluida por `.gitignore`).
+
+### Qué está terminado en `feat/ui-photoshop-layout` y qué sigue
+- **Terminado:**
+  - Migración a `gemini-3.5-flash-lite` y eliminación de claves en `#tester` / `.mtyper-key.json`.
+  - Guardado seguro por página con Blobs en IndexedDB y migración segura.
+  - Lectura y limpieza de capítulo completo con progreso, cancelar, reanudar y aviso previo a ZIP.
+  - Exportación/importación para IA externa sin API key (`[MT-XXXXXX]`).
+  - Interfaz estilo Photoshop: barra superior ordenada en 1 fila con menús Portal, herramientas a la izquierda (incl. Cuentagotas `I` y Clonar `S`), dock derecho unificado/plegable, `Ajustar al ancho` y barra inferior.
+  - Deshacer/Rehacer unificado (`Ctrl+Z` / `Ctrl+Y`) con tope de memoria y aislamiento por capítulo.
+  - **Tarea 3 (OCR Coreano):** `PP-OCRv5_mobile_det` oficial (Apache-2.0, SHA-256 verificado, empaquetado para `.exe`) + `cropPad=4` solo para `ko` (umbral dudoso `0.78`; `en`/`ja` sin cambios).
+  - **Firma interna del `.exe`:** certificado autofirmado `Manga Typer Internal` (5 años), `npm run desktop:build:signed`, `GUIA_CERTIFICADO_EQUIPO.md` y `GUIA_CERTIFICADO_EQUIPO.html`.
+- **Siguiente pendiente:**
+  - **Tarea 4 — OCR japonés con `manga-ocr` ONNX** (`mayocream/manga-ocr-onnx`, Apache-2.0, texto vertical, descarga opcional, sin Python en el `.exe`), midiendo línea base y comparando antes de integrar.
+
+---
 
 Este documento resume la arquitectura, decisiones técnicas, módulos implementados y reglas invariantes del proyecto **Manga Typer & AI Editor** para que cualquier desarrollador o colaborador pueda continuar el desarrollo sin perder contexto.
 
@@ -36,7 +86,7 @@ El proyecto sigue una separación estricta en tres capas para que el núcleo tip
      - Persiste los pesos descargados en **Cache Storage (`manga-typer-onnx-inpaint-v1`)** con progreso de descarga en vivo, auto-terminación del worker tras inactividad y fallback automático a Canvas si no hay red.
    - `local-ocr-worker.ts` y `local-ocr-service.ts`: Web Worker perezoso con `tesseract.js` (`jpn_vert`, `kor`, `eng`), `OffscreenCanvas`, escalado 2x en globos pequeños, **auto-inversión de texto claro sobre fondo oscuro**, binarización nítida y `tessedit_pageseg_mode: 6`. Libera RAM terminando el worker cuando no se usa.
    - `nvidia-nim-client.ts`: Cliente unificado para **NVIDIA NIM API** (`/nvidia-api/v1/chat/completions`).
-   - `gemini-text-translator.ts`: Cliente directo para **Google Gemini (`gemini-2.5-flash`)** en modo solo texto y modo Vision Recortes.
+   - `gemini-text-translator.ts`: Cliente directo para **Google Gemini (`gemini-3.5-flash-lite`)** en modo solo texto (enviando todos los globos de la página en una sola petición con corrección contextual de OCR) y modo Vision Recortes.
    - `ai-pipeline.ts`: Orquestador de los 3 modos de ejecución (`browser-hybrid`, `backend-server`, `local-demo`), cola secuencial FIFO y memoria de fallback.
    - `project-session-storage.ts`: Persistencia automática de capítulos multi-página en **IndexedDB** + exportación/importación `.mtyper.json`.
    - `chapter-exporter.ts`: Renderizado en resolución original y empaquetado de capítulos completos en `.zip` (`jszip`).
@@ -119,9 +169,8 @@ NVIDIA NIM no permite llamadas directas desde el navegador por CORS. El cliente 
   - Importa correcciones desde `.txt` o `.csv` reinyectando las traducciones por página e ID sin alterar las coordenadas en el lienzo.
 - **Selector Rápido de Idiomas:** Visible directamente en `EditorToolbar.tsx` (`Idioma: Origen → Destino`) sincronizado con `localStorage` y `AIPipelineModal.tsx`.
 - **Compartir / Modo Tester (`src/services/tester-share.ts` y `ShareTesterModal.tsx`):**
-  - Genera un enlace `#tester=...` (base64 URL-safe) o descarga un archivo `tester-config.mtyper-key.json` con proveedor, API keys, modelo, idiomas y perfil activo.
-  - Al abrir la URL o soltar el archivo `.mtyper-key.json`, la app auto-configura `localStorage` y limpia el hash de la URL inmediatamente.
-  - **Seguridad:** `*.mtyper-key.json` está excluido en `.gitignore` para evitar fugas accidentales de claves.
+  - Genera un enlace `#tester=...` (base64 URL-safe) o descarga un archivo `tester-config.mtyper-key.json` con configuración de perfil, proveedor e idiomas (**sin incluir claves API**; los archivos antiguos con claves siguen importándose ignorando las claves).
+  - **Seguridad:** `*.mtyper-key.json` está excluido en `.gitignore`.
 
 ---
 
@@ -137,8 +186,12 @@ npm run dev
 # Verificar pureza de src/core/ (sin DOM ni React)
 npm run typecheck:core
 
-# Ejecutar suite de tests unitarios (Vitest: 5 archivos, 18 pruebas)
+# Ejecutar suite de tests unitarios (Vitest: 21 archivos, 91 pruebas)
 npm test
+
+# Preparar modelo empaquetado coreano y compilar .exe portable firmado
+npm run prepare:models
+npm run desktop:build:signed
 
 # Verificación completa de tipos + bundle de producción en dist/
 npm run build
