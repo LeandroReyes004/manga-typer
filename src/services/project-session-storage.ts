@@ -9,15 +9,27 @@ import {
   type MangaBubble,
   type ProjectProfile,
 } from '../core/types/project-profile';
+import { openStudioDb, STUDIO_STORES } from './studio-db';
 
-const IDB_NAME = 'manga-typer-studio-db';
-const IDB_VERSION = 2;
-const SESSIONS_STORE = 'sessions';
-const ACTIVE_SESSION_KEY = 'active-chapter-session';
+const LEGACY_SESSIONS_STORE = STUDIO_STORES.sessions;
+const LEGACY_V2_SESSION_KEY = 'active-chapter-session';
+const LEGACY_V1_SESSION_KEY = 'active-session';
+
+const CHAPTER_META_STORE = STUDIO_STORES.chapterMeta;
+const CHAPTER_PAGES_STORE = STUDIO_STORES.chapterPages;
+const CHAPTER_BLOBS_STORE = STUDIO_STORES.chapterBlobs;
+const ACTIVE_CHAPTER_META_KEY = 'active-chapter-meta';
+
+export type ChapterStoreName =
+  | typeof CHAPTER_META_STORE
+  | typeof CHAPTER_PAGES_STORE
+  | typeof CHAPTER_BLOBS_STORE
+  | typeof LEGACY_SESSIONS_STORE;
 
 export interface ChapterPage {
   id: string;
   fileName: string;
+  /** Either an in-memory `blob:` Object URL or a portable `data:image/...` URL */
   rawImage: string;
   inpaintedImage: string | null;
   width?: number;
@@ -30,6 +42,8 @@ export interface ChapterPage {
 
 export interface ChapterProjectSession {
   version: 2;
+  /** Unique identifier for the open chapter generation (used for atomic replacement without deleting previous chapter first) */
+  chapterId?: string;
   savedAt: string;
   chapterTitle?: string;
   profileId: string;
@@ -38,14 +52,71 @@ export interface ChapterProjectSession {
   pages: ChapterPage[];
 }
 
+export interface StoredChapterMeta {
+  version: 3;
+  chapterId: string;
+  savedAt: string;
+  chapterTitle?: string;
+  profileId: string;
+  profileSnapshot?: ProjectProfile;
+  activePageIndex: number;
+  pageIds: string[];
+}
+
+export interface StoredChapterPageMeta {
+  id: string;
+  fileName: string;
+  width?: number;
+  height?: number;
+  balloons: MangaBubble[];
+  layers: CanvasLayer[];
+  activeLayerId: string;
+  isSamplePage?: boolean;
+  hasInpainted: boolean;
+}
+
 export type ProjectImportResult =
   | { ok: true; session: ChapterProjectSession }
   | { ok: false; error: string };
+
+export type ChapterSaveResult =
+  | {
+      ok: true;
+      chapterId: string;
+      writtenPages: number;
+      writtenBlobs: number;
+      deletedOrphans: number;
+    }
+  | { ok: false; error: string };
+
+export interface ChapterLoadResult {
+  session: ChapterProjectSession | null;
+  migratedFromLegacy: boolean;
+  migrationWarning?: string;
+}
+
+export type AtomicStorageOp =
+  | { type: 'put'; store: ChapterStoreName; key: string; value: unknown }
+  | { type: 'delete'; store: ChapterStoreName; key: string };
+
+export interface ChapterStorageBackend {
+  get<T = unknown>(store: ChapterStoreName, key: string): Promise<T | undefined>;
+  getAllKeys(store: ChapterStoreName): Promise<string[]>;
+  /**
+   * Executes all operations inside a single ACID transaction.
+   * If any operation fails, ALL writes in `ops` MUST be rolled back cleanly.
+   */
+  commitAtomic(ops: AtomicStorageOp[]): Promise<void>;
+}
 
 const naturalCollator = new Intl.Collator(undefined, {
   numeric: true,
   sensitivity: 'base',
 });
+
+export function generateChapterId(): string {
+  return `chap-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
 
 /**
  * Sorts uploaded image files naturally by filename (e.g. `01.jpg`, `02.jpg`, `10.jpg`).
@@ -84,73 +155,705 @@ export function createChapterPage(
   };
 }
 
-function openDatabase(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    if (typeof window === 'undefined' || !window.indexedDB) {
-      reject(new Error('IndexedDB no disponible en este entorno.'));
-      return;
+/**
+ * Safely converts a `data:` URL directly to a binary `Blob` without network/fetch overhead.
+ */
+export function dataUrlToBlob(dataUrl: string): Blob {
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx === -1) {
+    throw new Error('Data URL de imagen inválida.');
+  }
+  const header = dataUrl.slice(0, commaIdx);
+  const body = dataUrl.slice(commaIdx + 1);
+  const mimeMatch = header.match(/^data:([^;]+)/i);
+  const mime = mimeMatch ? mimeMatch[1] : 'image/png';
+  const isBase64 = /;base64$/i.test(header);
+
+  if (!isBase64) {
+    return new Blob([decodeURIComponent(body)], { type: mime });
+  }
+
+  const binary = atob(body);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mime });
+}
+
+/**
+ * Resolves either a `data:` URL or a `blob:` Object URL into a binary `Blob`.
+ */
+export async function imageSrcToBlob(src: string): Promise<Blob> {
+  if (src.startsWith('data:')) {
+    return dataUrlToBlob(src);
+  }
+  const res = await fetch(src);
+  if (!res.ok) {
+    throw new Error(`No se pudo leer el recurso de imagen (HTTP ${res.status}).`);
+  }
+  return res.blob();
+}
+
+/**
+ * Converts a binary `Blob` into a `data:<mime>;base64,...` URL (used on demand by Python backend).
+ */
+export async function imageSrcToDataUrl(src: string): Promise<string> {
+  if (src.startsWith('data:')) return src;
+  const blob = await imageSrcToBlob(src);
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const mime = blob.type || 'image/png';
+  const parts: string[] = [`data:${mime};base64,`];
+  // Chunk size divisible by 3 (192 KB) so base64 segments concatenate seamlessly
+  const CHUNK_BYTES = 196608;
+  for (let offset = 0; offset < bytes.length; offset += CHUNK_BYTES) {
+    const slice = bytes.subarray(offset, Math.min(bytes.length, offset + CHUNK_BYTES));
+    parts.push(uint8ArrayToBase64(slice));
+  }
+  return parts.join('');
+}
+
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  const SUB_CHUNK = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += SUB_CHUNK) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + SUB_CHUNK));
+  }
+  return btoa(binary);
+}
+
+/**
+ * Encodes a binary `Blob` as an array of compact ASCII base64 `Blob` parts
+ * (chunked in 192 KB multiples of 3 bytes) without allocating a single giant JS string.
+ */
+async function appendBlobAsBase64Parts(blob: Blob, targetParts: BlobPart[]): Promise<void> {
+  const mime = blob.type || 'image/png';
+  targetParts.push(`"data:${mime};base64,`);
+  const CHUNK_BYTES = 196608; // exact multiple of 3 bytes
+  const total = blob.size;
+  for (let offset = 0; offset < total; offset += CHUNK_BYTES) {
+    const sliceBlob = blob.slice(offset, Math.min(total, offset + CHUNK_BYTES));
+    const bytes = new Uint8Array(await sliceBlob.arrayBuffer());
+    const b64Chunk = uint8ArrayToBase64(bytes);
+    // Store immediately as an immutable Blob so V8 can GC the temporary JS string on the next chunk
+    targetParts.push(new Blob([b64Chunk], { type: 'text/plain' }));
+  }
+  targetParts.push('"');
+}
+
+async function blobToImageSrc(blob: Blob): Promise<string> {
+  if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    return URL.createObjectURL(blob);
+  }
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const mime = blob.type || 'image/png';
+  return `data:${mime};base64,${uint8ArrayToBase64(bytes)}`;
+}
+
+/**
+ * Revokes any `blob:` URLs from `previousPages` that are no longer referenced by `nextPages`.
+ */
+export function revokeUnusedObjectUrls(
+  previousPages: ChapterPage[],
+  nextPages: ChapterPage[],
+): void {
+  if (typeof URL === 'undefined' || typeof URL.revokeObjectURL !== 'function') return;
+  const retained = new Set<string>();
+  for (const p of nextPages) {
+    if (p.rawImage.startsWith('blob:')) retained.add(p.rawImage);
+    if (p.inpaintedImage?.startsWith('blob:')) retained.add(p.inpaintedImage);
+  }
+  for (const p of previousPages) {
+    if (p.rawImage.startsWith('blob:') && !retained.has(p.rawImage)) {
+      URL.revokeObjectURL(p.rawImage);
+    }
+    if (p.inpaintedImage?.startsWith('blob:') && !retained.has(p.inpaintedImage)) {
+      URL.revokeObjectURL(p.inpaintedImage);
+    }
+  }
+}
+
+export function createIndexedDbChapterBackend(idbFactory?: IDBFactory): ChapterStorageBackend {
+  return {
+    async get<T = unknown>(store: ChapterStoreName, key: string): Promise<T | undefined> {
+      const db = await openStudioDb(idbFactory);
+      try {
+        return await new Promise<T | undefined>((resolve, reject) => {
+          const tx = db.transaction(store, 'readonly');
+          const req = tx.objectStore(store).get(key);
+          req.onsuccess = () => resolve(req.result as T | undefined);
+          req.onerror = () => reject(req.error ?? new Error(`Error leyendo ${store}/${key}`));
+        });
+      } finally {
+        db.close();
+      }
+    },
+
+    async getAllKeys(store: ChapterStoreName): Promise<string[]> {
+      const db = await openStudioDb(idbFactory);
+      try {
+        return await new Promise<string[]>((resolve, reject) => {
+          const tx = db.transaction(store, 'readonly');
+          const req = tx.objectStore(store).getAllKeys();
+          req.onsuccess = () =>
+            resolve(Array.isArray(req.result) ? req.result.map((k) => String(k)) : []);
+          req.onerror = () => reject(req.error ?? new Error(`Error listando claves de ${store}`));
+        });
+      } finally {
+        db.close();
+      }
+    },
+
+    async commitAtomic(ops: AtomicStorageOp[]): Promise<void> {
+      if (ops.length === 0) return;
+      const db = await openStudioDb(idbFactory);
+      const stores = Array.from(new Set(ops.map((o) => o.store)));
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const tx = db.transaction(stores, 'readwrite');
+          let failed = false;
+
+          tx.oncomplete = () => resolve();
+          tx.onabort = () =>
+            reject(
+              tx.error ?? new Error('Transacción de guardado abortada; se conservó la versión anterior.'),
+            );
+          tx.onerror = () => {
+            if (!failed) {
+              failed = true;
+              reject(tx.error ?? new Error('Error en transacción atómica de IndexedDB.'));
+            }
+          };
+
+          try {
+            for (const op of ops) {
+              const objStore = tx.objectStore(op.store);
+              if (op.type === 'put') {
+                objStore.put(op.value, op.key);
+              } else {
+                objStore.delete(op.key);
+              }
+            }
+          } catch (err) {
+            failed = true;
+            try {
+              tx.abort();
+            } catch {
+              // Ignore abort errors
+            }
+            reject(err instanceof Error ? err : new Error(String(err)));
+          }
+        });
+      } finally {
+        db.close();
+      }
+    },
+  };
+}
+
+function pageStorageKey(chapterId: string, pageId: string): string {
+  return `${chapterId}:${pageId}`;
+}
+
+function rawBlobKey(chapterId: string, pageId: string): string {
+  return `${chapterId}:${pageId}:raw`;
+}
+
+function inpaintBlobKey(chapterId: string, pageId: string): string {
+  return `${chapterId}:${pageId}:inpaint`;
+}
+
+interface PersistedPageSnapshot {
+  fileName: string;
+  width?: number;
+  height?: number;
+  balloons: MangaBubble[];
+  layers: CanvasLayer[];
+  activeLayerId: string;
+  isSamplePage?: boolean;
+  rawImage: string;
+  inpaintedImage: string | null;
+}
+
+interface PersistedChapterTracker {
+  chapterId: string;
+  pageIds: string[];
+  pages: Map<string, PersistedPageSnapshot>;
+}
+
+function toStoredPageMeta(page: ChapterPage): StoredChapterPageMeta {
+  return {
+    id: page.id,
+    fileName: page.fileName,
+    ...(page.width !== undefined ? { width: page.width } : {}),
+    ...(page.height !== undefined ? { height: page.height } : {}),
+    balloons: page.balloons,
+    layers: page.layers,
+    activeLayerId: page.activeLayerId,
+    isSamplePage: Boolean(page.isSamplePage),
+    hasInpainted: Boolean(page.inpaintedImage),
+  };
+}
+
+function isPageMetaDirty(page: ChapterPage, prev: PersistedPageSnapshot | undefined): boolean {
+  if (!prev) return true;
+  return (
+    prev.fileName !== page.fileName ||
+    prev.width !== page.width ||
+    prev.height !== page.height ||
+    prev.balloons !== page.balloons ||
+    prev.layers !== page.layers ||
+    prev.activeLayerId !== page.activeLayerId ||
+    Boolean(prev.isSamplePage) !== Boolean(page.isSamplePage) ||
+    Boolean(prev.inpaintedImage) !== Boolean(page.inpaintedImage)
+  );
+}
+
+/**
+ * Creates a per-page Blob persistence controller supporting:
+ * - Incremental dirty-only writes inside ONE atomic transaction (rollback on mid-save failure)
+ * - Safe chapter replacement (never deletes old chapter until new chapter is committed)
+ * - Safe legacy v1/v2 -> v3 migration preserving legacy backup + full read-back verification
+ */
+export function createChapterPersistenceController(backend: ChapterStorageBackend) {
+  let lastCommitted: PersistedChapterTracker | null = null;
+  let saveQueue: Promise<unknown> = Promise.resolve();
+
+  const snapshotTracker = (chapterId: string, pages: ChapterPage[]): PersistedChapterTracker => {
+    const map = new Map<string, PersistedPageSnapshot>();
+    for (const p of pages) {
+      map.set(p.id, {
+        fileName: p.fileName,
+        width: p.width,
+        height: p.height,
+        balloons: p.balloons,
+        layers: p.layers,
+        activeLayerId: p.activeLayerId,
+        isSamplePage: p.isSamplePage,
+        rawImage: p.rawImage,
+        inpaintedImage: p.inpaintedImage,
+      });
+    }
+    return { chapterId, pageIds: pages.map((p) => p.id), pages: map };
+  };
+
+  const cleanupOldChapterOrphans = async (
+    activeChapterId: string,
+    activePageIds: Set<string>,
+  ): Promise<number> => {
+    const deleteOps: AtomicStorageOp[] = [];
+    const activePrefix = `${activeChapterId}:`;
+
+    const [pageKeys, blobKeys] = await Promise.all([
+      backend.getAllKeys(CHAPTER_PAGES_STORE),
+      backend.getAllKeys(CHAPTER_BLOBS_STORE),
+    ]);
+
+    for (const key of pageKeys) {
+      if (!key.startsWith(activePrefix)) {
+        deleteOps.push({ type: 'delete', store: CHAPTER_PAGES_STORE, key });
+      } else {
+        const pid = key.slice(activePrefix.length);
+        if (!activePageIds.has(pid)) {
+          deleteOps.push({ type: 'delete', store: CHAPTER_PAGES_STORE, key });
+        }
+      }
     }
 
-    const request = window.indexedDB.open(IDB_NAME, IDB_VERSION);
-    request.onupgradeneeded = () => {
-      const db = request.result;
-      if (!db.objectStoreNames.contains(SESSIONS_STORE)) {
-        db.createObjectStore(SESSIONS_STORE);
-      }
-      if (!db.objectStoreNames.contains('profiles')) {
-        db.createObjectStore('profiles');
-      }
-      if (!db.objectStoreNames.contains('custom-fonts')) {
-        db.createObjectStore('custom-fonts');
-      }
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error('Error abriendo IndexedDB.'));
-  });
-}
-
-export async function saveActiveChapterToIdb(session: ChapterProjectSession): Promise<void> {
-  try {
-    const db = await openDatabase();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(SESSIONS_STORE, 'readwrite');
-      tx.objectStore(SESSIONS_STORE).put(session, ACTIVE_SESSION_KEY);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error ?? new Error('Error guardando capítulo en IndexedDB.'));
-    });
-    db.close();
-  } catch {
-    // Non-fatal
-  }
-}
-
-export async function loadActiveChapterFromIdb(): Promise<ChapterProjectSession | null> {
-  try {
-    const db = await openDatabase();
-    const record = await new Promise<unknown>((resolve, reject) => {
-      const tx = db.transaction(SESSIONS_STORE, 'readonly');
-      const store = tx.objectStore(SESSIONS_STORE);
-      const req = store.get(ACTIVE_SESSION_KEY);
-      req.onsuccess = () => {
-        if (req.result) {
-          resolve(req.result);
-          return;
+    for (const key of blobKeys) {
+      if (!key.startsWith(activePrefix)) {
+        deleteOps.push({ type: 'delete', store: CHAPTER_BLOBS_STORE, key });
+      } else {
+        const rest = key.slice(activePrefix.length);
+        const pid = rest.replace(/:(raw|inpaint)$/, '');
+        if (!activePageIds.has(pid)) {
+          deleteOps.push({ type: 'delete', store: CHAPTER_BLOBS_STORE, key });
         }
-        // Fallback: migrate legacy v1 single-page key if present
-        const legacyReq = store.get('active-session');
-        legacyReq.onsuccess = () => resolve(legacyReq.result ?? null);
-        legacyReq.onerror = () => resolve(null);
-      };
-      req.onerror = () => reject(req.error);
-    });
-    db.close();
+      }
+    }
 
-    if (!record) return null;
-    const validated = validateChapterProjectSession(record);
-    return validated.ok ? validated.session : null;
-  } catch {
-    return null;
-  }
+    if (deleteOps.length > 0) {
+      await backend.commitAtomic(deleteOps);
+    }
+    return deleteOps.length;
+  };
+
+  const verifyChapterComplete = async (expectedChapterId: string): Promise<boolean> => {
+    const meta = await backend.get<StoredChapterMeta>(CHAPTER_META_STORE, ACTIVE_CHAPTER_META_KEY);
+    if (!meta || meta.version !== 3 || meta.chapterId !== expectedChapterId) return false;
+    if (!Array.isArray(meta.pageIds) || meta.pageIds.length === 0) return false;
+
+    for (const pageId of meta.pageIds) {
+      const pageMeta = await backend.get<StoredChapterPageMeta>(
+        CHAPTER_PAGES_STORE,
+        pageStorageKey(expectedChapterId, pageId),
+      );
+      if (!pageMeta || pageMeta.id !== pageId) return false;
+
+      const rawBlob = await backend.get<Blob>(
+        CHAPTER_BLOBS_STORE,
+        rawBlobKey(expectedChapterId, pageId),
+      );
+      if (!rawBlob || !(rawBlob instanceof Blob) || rawBlob.size <= 0) return false;
+
+      if (pageMeta.hasInpainted) {
+        const inpBlob = await backend.get<Blob>(
+          CHAPTER_BLOBS_STORE,
+          inpaintBlobKey(expectedChapterId, pageId),
+        );
+        if (!inpBlob || !(inpBlob instanceof Blob) || inpBlob.size <= 0) return false;
+      }
+    }
+
+    return true;
+  };
+
+  const readV3Chapter = async (): Promise<ChapterProjectSession | null> => {
+    const meta = await backend.get<StoredChapterMeta>(CHAPTER_META_STORE, ACTIVE_CHAPTER_META_KEY);
+    if (!meta || meta.version !== 3 || !meta.chapterId || !Array.isArray(meta.pageIds)) {
+      return null;
+    }
+    if (meta.pageIds.length === 0) return null;
+
+    const loadedPages: ChapterPage[] = [];
+    for (const pageId of meta.pageIds) {
+      const pageMeta = await backend.get<StoredChapterPageMeta>(
+        CHAPTER_PAGES_STORE,
+        pageStorageKey(meta.chapterId, pageId),
+      );
+      if (!pageMeta) {
+        throw new Error(`Falta el registro de la página ${pageId} en IndexedDB.`);
+      }
+
+      const rawBlob = await backend.get<Blob>(
+        CHAPTER_BLOBS_STORE,
+        rawBlobKey(meta.chapterId, pageId),
+      );
+      if (!rawBlob || !(rawBlob instanceof Blob) || rawBlob.size <= 0) {
+        throw new Error(`Falta la imagen binaria de la página ${pageMeta.fileName}.`);
+      }
+
+      const rawImage = await blobToImageSrc(rawBlob);
+      let inpaintedImage: string | null = null;
+      if (pageMeta.hasInpainted) {
+        const inpBlob = await backend.get<Blob>(
+          CHAPTER_BLOBS_STORE,
+          inpaintBlobKey(meta.chapterId, pageId),
+        );
+        if (!inpBlob || !(inpBlob instanceof Blob) || inpBlob.size <= 0) {
+          throw new Error(`Falta la imagen limpia de la página ${pageMeta.fileName}.`);
+        }
+        inpaintedImage = await blobToImageSrc(inpBlob);
+      }
+
+      const sanitizedLayers = sanitizeLayers(pageMeta.layers);
+      const sanitizedBalloons = sanitizeBubbles(pageMeta.balloons);
+      const activeLayerId = sanitizedLayers.some((l) => l.id === pageMeta.activeLayerId)
+        ? pageMeta.activeLayerId
+        : sanitizedLayers.find((l) => l.kind === 'brush')?.id ?? BUILTIN_LAYER_IDS.typesetting;
+
+      loadedPages.push(
+        createChapterPage(pageMeta.fileName, rawImage, {
+          id: pageMeta.id,
+          inpaintedImage,
+          width:
+            typeof pageMeta.width === 'number' && Number.isFinite(pageMeta.width) && pageMeta.width > 0
+              ? pageMeta.width
+              : undefined,
+          height:
+            typeof pageMeta.height === 'number' && Number.isFinite(pageMeta.height) && pageMeta.height > 0
+              ? pageMeta.height
+              : undefined,
+          balloons: sanitizedBalloons,
+          layers: sanitizedLayers,
+          activeLayerId,
+          isSamplePage: Boolean(pageMeta.isSamplePage),
+        }),
+      );
+    }
+
+    let profileSnapshot: ProjectProfile | undefined;
+    if (meta.profileSnapshot !== undefined) {
+      const vp = validateProjectProfile(meta.profileSnapshot);
+      if (vp.ok) profileSnapshot = vp.profile;
+    }
+
+    const activePageIndex = Math.max(
+      0,
+      Math.min(loadedPages.length - 1, Math.floor(meta.activePageIndex || 0)),
+    );
+
+    const session: ChapterProjectSession = {
+      version: 2,
+      chapterId: meta.chapterId,
+      savedAt: meta.savedAt,
+      chapterTitle: meta.chapterTitle,
+      profileId: meta.profileId,
+      profileSnapshot,
+      activePageIndex,
+      pages: loadedPages,
+    };
+
+    lastCommitted = snapshotTracker(meta.chapterId, loadedPages);
+    return session;
+  };
+
+  const saveChapterInternal = async (
+    session: ChapterProjectSession,
+  ): Promise<ChapterSaveResult> => {
+    if (session.pages.length === 0) {
+      return { ok: false, error: 'No hay páginas para guardar.' };
+    }
+
+    const chapterId = session.chapterId || lastCommitted?.chapterId || generateChapterId();
+    const isSameChapter = lastCommitted?.chapterId === chapterId;
+    const prevPages = isSameChapter ? lastCommitted!.pages : new Map<string, PersistedPageSnapshot>();
+
+    // Phase 1: Prepare binary Blobs ONLY for new or changed images BEFORE opening the DB transaction
+    const ops: AtomicStorageOp[] = [];
+    let writtenPages = 0;
+    let writtenBlobs = 0;
+
+    try {
+      for (const page of session.pages) {
+        const prev = prevPages.get(page.id);
+        const rawChanged = !prev || prev.rawImage !== page.rawImage;
+        const inpaintChanged = !prev || prev.inpaintedImage !== page.inpaintedImage;
+        const metaChanged = isPageMetaDirty(page, prev);
+
+        if (rawChanged) {
+          const rawBlob = await imageSrcToBlob(page.rawImage);
+          ops.push({
+            type: 'put',
+            store: CHAPTER_BLOBS_STORE,
+            key: rawBlobKey(chapterId, page.id),
+            value: rawBlob,
+          });
+          writtenBlobs += 1;
+        }
+
+        if (inpaintChanged) {
+          if (page.inpaintedImage) {
+            const inpBlob = await imageSrcToBlob(page.inpaintedImage);
+            ops.push({
+              type: 'put',
+              store: CHAPTER_BLOBS_STORE,
+              key: inpaintBlobKey(chapterId, page.id),
+              value: inpBlob,
+            });
+            writtenBlobs += 1;
+          } else if (prev?.inpaintedImage) {
+            ops.push({
+              type: 'delete',
+              store: CHAPTER_BLOBS_STORE,
+              key: inpaintBlobKey(chapterId, page.id),
+            });
+          }
+        }
+
+        if (metaChanged || rawChanged || inpaintChanged) {
+          ops.push({
+            type: 'put',
+            store: CHAPTER_PAGES_STORE,
+            key: pageStorageKey(chapterId, page.id),
+            value: toStoredPageMeta(page),
+          });
+          writtenPages += 1;
+        }
+      }
+
+      // If pages were removed within the SAME chapter, include their removal in the SAME atomic commit
+      // (When replacing with a DIFFERENT chapterId, NEVER delete the old chapter until the new one commits!)
+      const currentIds = new Set(session.pages.map((p) => p.id));
+      let deletedInCommit = 0;
+      if (isSameChapter && lastCommitted) {
+        for (const oldId of lastCommitted.pageIds) {
+          if (!currentIds.has(oldId)) {
+            ops.push({
+              type: 'delete',
+              store: CHAPTER_PAGES_STORE,
+              key: pageStorageKey(chapterId, oldId),
+            });
+            ops.push({
+              type: 'delete',
+              store: CHAPTER_BLOBS_STORE,
+              key: rawBlobKey(chapterId, oldId),
+            });
+            ops.push({
+              type: 'delete',
+              store: CHAPTER_BLOBS_STORE,
+              key: inpaintBlobKey(chapterId, oldId),
+            });
+            deletedInCommit += 3;
+          }
+        }
+      }
+
+      const nextMeta: StoredChapterMeta = {
+        version: 3,
+        chapterId,
+        savedAt: session.savedAt,
+        chapterTitle: session.chapterTitle,
+        profileId: session.profileId,
+        profileSnapshot: session.profileSnapshot,
+        activePageIndex: Math.max(
+          0,
+          Math.min(session.pages.length - 1, Math.floor(session.activePageIndex || 0)),
+        ),
+        pageIds: session.pages.map((p) => p.id),
+      };
+
+      ops.push({
+        type: 'put',
+        store: CHAPTER_META_STORE,
+        key: ACTIVE_CHAPTER_META_KEY,
+        value: nextMeta,
+      });
+
+      // Phase 2: Single atomic transaction (all-or-nothing)
+      await backend.commitAtomic(ops);
+      lastCommitted = snapshotTracker(chapterId, session.pages);
+
+      // Phase 3: Post-commit orphan cleanup (ONLY after the new chapter is safely committed!)
+      let deletedOrphans = deletedInCommit;
+      if (!isSameChapter) {
+        try {
+          deletedOrphans += await cleanupOldChapterOrphans(chapterId, currentIds);
+        } catch {
+          // Non-fatal: active chapter is already safely committed
+        }
+      }
+
+      return { ok: true, chapterId, writtenPages, writtenBlobs, deletedOrphans };
+    } catch (err) {
+      return {
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Error desconocido al guardar el capítulo en IndexedDB.',
+      };
+    }
+  };
+
+  const save = (session: ChapterProjectSession): Promise<ChapterSaveResult> => {
+    const task = saveQueue.then(() => saveChapterInternal(session));
+    saveQueue = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    return task;
+  };
+
+  const load = async (): Promise<ChapterLoadResult> => {
+    // 1. Try reading v3 per-page Blob format first
+    let v3Error: string | null = null;
+    try {
+      const existingV3 = await readV3Chapter();
+      if (existingV3) {
+        return { session: existingV3, migratedFromLegacy: false };
+      }
+    } catch (err) {
+      v3Error = err instanceof Error ? err.message : String(err);
+    }
+
+    // 2. Fallback / Migration from legacy v2 (`active-chapter-session`) or v1 (`active-session`)
+    let legacyRaw: unknown;
+    try {
+      legacyRaw =
+        (await backend.get(LEGACY_SESSIONS_STORE, LEGACY_V2_SESSION_KEY)) ??
+        (await backend.get(LEGACY_SESSIONS_STORE, LEGACY_V1_SESSION_KEY));
+    } catch (err) {
+      return {
+        session: null,
+        migratedFromLegacy: false,
+        migrationWarning:
+          err instanceof Error
+            ? `No se pudo leer el almacenamiento local: ${err.message}`
+            : 'No se pudo leer el almacenamiento local.',
+      };
+    }
+
+    if (!legacyRaw) {
+      return {
+        session: null,
+        migratedFromLegacy: false,
+        ...(v3Error
+          ? {
+              migrationWarning: `La sesión por página no se pudo leer (${v3Error}) y no hay respaldo antiguo.`,
+            }
+          : {}),
+      };
+    }
+
+    const validated = validateChapterProjectSession(legacyRaw);
+    if (!validated.ok) {
+      return {
+        session: null,
+        migratedFromLegacy: false,
+        migrationWarning: `Respaldo antiguo inválido: ${validated.error}`,
+      };
+    }
+
+    const legacySession: ChapterProjectSession = {
+      ...validated.session,
+      chapterId: generateChapterId(),
+    };
+
+    // Attempt safe atomic migration to v3 WITHOUT deleting the legacy backup record!
+    const migratedSave = await save(legacySession);
+    if (!migratedSave.ok) {
+      return {
+        session: legacySession,
+        migratedFromLegacy: false,
+        migrationWarning: `No se pudo migrar automáticamente a guardado por página (${migratedSave.error}). Se abrió tu proyecto antiguo de respaldo sin pérdida de datos.`,
+      };
+    }
+
+    // Verify full read-back of the migrated v3 chapter before trusting it
+    try {
+      const verified = await verifyChapterComplete(migratedSave.chapterId);
+      if (!verified) {
+        throw new Error('La comprobación de lectura tras migrar detectó páginas o imágenes incompletas.');
+      }
+      const hydratedV3 = await readV3Chapter();
+      if (!hydratedV3 || hydratedV3.pages.length !== legacySession.pages.length) {
+        throw new Error('La lectura del capítulo migrado no coincide con el número de páginas original.');
+      }
+      return {
+        session: hydratedV3,
+        migratedFromLegacy: true,
+      };
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      // Reset tracker so future saves don't assume v3 matched
+      lastCommitted = null;
+      return {
+        session: legacySession,
+        migratedFromLegacy: false,
+        migrationWarning: `La verificación tras migrar falló (${reason}). Se abrió tu proyecto antiguo de respaldo sin pérdida de datos.`,
+      };
+    }
+  };
+
+  const resetTracker = () => {
+    lastCommitted = null;
+  };
+
+  return { save, load, verifyChapterComplete, resetTracker };
+}
+
+const defaultController = createChapterPersistenceController(createIndexedDbChapterBackend());
+
+export async function saveActiveChapterToIdb(
+  session: ChapterProjectSession,
+): Promise<ChapterSaveResult> {
+  return defaultController.save(session);
+}
+
+export async function loadActiveChapterFromIdb(): Promise<ChapterLoadResult> {
+  return defaultController.load();
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -394,6 +1097,7 @@ export function validateChapterProjectSession(raw: unknown): ProjectImportResult
       ok: true,
       session: {
         version: 2,
+        chapterId: typeof raw.chapterId === 'string' && raw.chapterId ? raw.chapterId : undefined,
         savedAt: typeof raw.savedAt === 'string' ? raw.savedAt : new Date().toISOString(),
         chapterTitle: typeof raw.chapterTitle === 'string' ? raw.chapterTitle : undefined,
         profileId,
@@ -451,14 +1155,86 @@ export function validateChapterProjectSession(raw: unknown): ProjectImportResult
   };
 }
 
-export function exportChapterProjectFile(
+/**
+ * Assembles a portable `.mtyper.json` `Blob` sequentially page-by-page using chunked
+ * `BlobPart[]` pieces so large chapters (60+ / 200+ pages) never allocate all base64 strings
+ * or a single giant JSON string in JS heap at once.
+ */
+export async function buildChapterProjectBlob(
+  session: ChapterProjectSession,
+  onProgress?: (current: number, total: number, fileName: string) => void,
+): Promise<Blob> {
+  const parts: BlobPart[] = [];
+  const headerFields: Record<string, unknown> = {
+    version: 2,
+    savedAt: session.savedAt,
+    ...(session.chapterTitle !== undefined ? { chapterTitle: session.chapterTitle } : {}),
+    profileId: session.profileId,
+    ...(session.profileSnapshot !== undefined ? { profileSnapshot: session.profileSnapshot } : {}),
+    activePageIndex: session.activePageIndex,
+  };
+
+  // Serialize header object without its closing `}` so we can stream `"pages": [...]`
+  const headerJson = JSON.stringify(headerFields);
+  parts.push(`${headerJson.slice(0, -1)},"pages":[`);
+
+  const total = session.pages.length;
+  for (let i = 0; i < total; i += 1) {
+    const page = session.pages[i];
+    onProgress?.(i + 1, total, page.fileName);
+
+    if (i > 0) parts.push(',');
+
+    const metaPrefix = JSON.stringify({
+      id: page.id,
+      fileName: page.fileName,
+      ...(page.width !== undefined ? { width: page.width } : {}),
+      ...(page.height !== undefined ? { height: page.height } : {}),
+      balloons: page.balloons,
+      layers: page.layers,
+      activeLayerId: page.activeLayerId,
+      isSamplePage: Boolean(page.isSamplePage),
+    });
+    parts.push(`${metaPrefix.slice(0, -1)},"rawImage":`);
+
+    if (page.rawImage.startsWith('data:')) {
+      parts.push(new Blob([JSON.stringify(page.rawImage)], { type: 'text/plain' }));
+    } else {
+      const rawBlob = await imageSrcToBlob(page.rawImage);
+      await appendBlobAsBase64Parts(rawBlob, parts);
+    }
+
+    parts.push(',"inpaintedImage":');
+    if (!page.inpaintedImage) {
+      parts.push('null');
+    } else if (page.inpaintedImage.startsWith('data:')) {
+      parts.push(new Blob([JSON.stringify(page.inpaintedImage)], { type: 'text/plain' }));
+    } else {
+      const inpBlob = await imageSrcToBlob(page.inpaintedImage);
+      await appendBlobAsBase64Parts(inpBlob, parts);
+    }
+
+    parts.push('}');
+
+    // Yield briefly every 4 pages so progress UI repaints smoothly on large chapters
+    if ((i + 1) % 4 === 0 && typeof setTimeout === 'function') {
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  }
+
+  parts.push(']}');
+  return new Blob(parts, { type: 'application/json' });
+}
+
+export async function exportChapterProjectFile(
   session: ChapterProjectSession,
   filenameStem?: string,
-): void {
+  onProgress?: (current: number, total: number, fileName: string) => void,
+): Promise<void> {
   const safeStem = (filenameStem || session.chapterTitle || session.profileSnapshot?.id || 'capitulo')
     .toLowerCase()
     .replace(/[^a-z0-9-_]+/g, '-');
-  const blob = new Blob([JSON.stringify(session, null, 2)], { type: 'application/json' });
+  const blob = await buildChapterProjectBlob(session, onProgress);
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.download = `${safeStem}.mtyper.json`;
@@ -471,7 +1247,35 @@ export async function importChapterProjectFile(file: File): Promise<ProjectImpor
   try {
     const text = await file.text();
     const parsed: unknown = JSON.parse(text);
-    return validateChapterProjectSession(parsed);
+    const validated = validateChapterProjectSession(parsed);
+    if (!validated.ok) return validated;
+
+    // Convert imported data URLs to lightweight in-memory Object URLs (Blob-backed)
+    // and assign a fresh chapterId so saving never deletes the previous chapter until commit succeeds
+    const hydratedPages: ChapterPage[] = [];
+    for (const page of validated.session.pages) {
+      const rawBlob = await imageSrcToBlob(page.rawImage);
+      const rawUrl = await blobToImageSrc(rawBlob);
+      let inpaintUrl: string | null = null;
+      if (page.inpaintedImage) {
+        const inpBlob = await imageSrcToBlob(page.inpaintedImage);
+        inpaintUrl = await blobToImageSrc(inpBlob);
+      }
+      hydratedPages.push({
+        ...page,
+        rawImage: rawUrl,
+        inpaintedImage: inpaintUrl,
+      });
+    }
+
+    return {
+      ok: true,
+      session: {
+        ...validated.session,
+        chapterId: generateChapterId(),
+        pages: hydratedPages,
+      },
+    };
   } catch (err) {
     return {
       ok: false,

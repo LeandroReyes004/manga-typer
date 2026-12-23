@@ -7,6 +7,7 @@ import type {
 } from '../core/types/project-profile';
 import { TEXT_ROLES } from '../core/types/project-profile';
 import { autoCleanBalloonsOnCanvas } from './canvas-inpainter';
+import { imageSrcToDataUrl } from './project-session-storage';
 import {
   extractAndTranslateCropsWithGeminiVision,
   GEMINI_MODEL,
@@ -508,10 +509,14 @@ export class BackendOcrProvider implements IOcrProvider {
           }))
         : undefined;
 
+    const payloadImage = imageDataUrl.startsWith('data:')
+      ? imageDataUrl
+      : await imageSrcToDataUrl(imageDataUrl);
+
     const res = await fetch(this.endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ image: imageDataUrl, width, height, boxes }),
+      body: JSON.stringify({ image: payloadImage, width, height, boxes }),
     });
 
     if (!res.ok) {

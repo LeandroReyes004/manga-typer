@@ -67,11 +67,14 @@ import {
   savePersistedActiveProfileId,
   savePersistedProfiles,
 } from './services/profile-storage';
+import { errorMonitor } from './services/error-monitor';
 import {
   createChapterPage,
   exportChapterProjectFile,
+  generateChapterId,
   importChapterProjectFile,
   loadActiveChapterFromIdb,
+  revokeUnusedObjectUrls,
   saveActiveChapterToIdb,
   sortFilesNaturally,
   type ChapterPage,
@@ -102,15 +105,6 @@ function loadImageElement(src: string): Promise<HTMLImageElement> {
   });
 }
 
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error(`No se pudo leer ${file.name}`));
-    reader.readAsDataURL(file);
-  });
-}
-
 export function App() {
   const [profiles, setProfiles] = useState<ProjectProfile[]>(() => loadPersistedProfiles());
   const [activeProfileId, setActiveProfileId] = useState<string>(() =>
@@ -118,7 +112,10 @@ export function App() {
   );
 
   // Multi-page chapter state
+  const [chapterId, setChapterId] = useState<string>(() => generateChapterId());
   const [pages, setPages] = useState<ChapterPage[]>([]);
+  const pagesRef = useRef<ChapterPage[]>([]);
+  pagesRef.current = pages;
   const [activePageIndex, setActivePageIndex] = useState<number>(0);
   const [baseImage, setBaseImage] = useState<HTMLImageElement | null>(null);
   const [inpaintedImage, setInpaintedImage] = useState<HTMLImageElement | null>(null);
@@ -242,14 +239,17 @@ export function App() {
       height: 1360,
       isSamplePage: true,
     });
-    setPages([demoPage]);
+    const nextPages = [demoPage];
+    revokeUnusedObjectUrls(pagesRef.current, nextPages);
+    setChapterId(generateChapterId());
+    setPages(nextPages);
     setActivePageIndex(0);
     setSelectedBubbleId(null);
     showToast('Página de ejemplo japonesa cargada. Pulsa "Pipeline IA" para maquetarla.');
   }, [showToast]);
 
   const applyRestoredChapter = useCallback(
-    (session: ChapterProjectSession, toastMsg?: string) => {
+    (session: ChapterProjectSession, toastMsg?: string, toastType: 'info' | 'error' = 'info') => {
       if (session.profileSnapshot) {
         const snap = session.profileSnapshot;
         setProfiles((prev) =>
@@ -262,11 +262,13 @@ export function App() {
         setActiveProfileId(session.profileId);
       }
 
+      revokeUnusedObjectUrls(pagesRef.current, session.pages);
+      setChapterId(session.chapterId || generateChapterId());
       setPages(session.pages);
       const safeIdx = Math.max(0, Math.min(session.pages.length - 1, session.activePageIndex));
       setActivePageIndex(safeIdx);
       setSelectedBubbleId(session.pages[safeIdx]?.balloons[0]?.id ?? null);
-      if (toastMsg) showToast(toastMsg);
+      if (toastMsg) showToast(toastMsg, toastType);
     },
     [showToast],
   );
@@ -432,14 +434,28 @@ export function App() {
       await hydratePersistedCustomFonts();
       if (!cancelled) setCustomFontVersion((v) => v + 1);
 
-      const saved = await loadActiveChapterFromIdb();
+      const loaded = await loadActiveChapterFromIdb();
       if (cancelled) return;
-      if (saved && saved.pages.length > 0 && saved.pages[0].rawImage) {
+      if (loaded.migrationWarning) {
+        errorMonitor.report({
+          level: 'warn',
+          source: 'system',
+          message: loaded.migrationWarning,
+        });
+      }
+      if (loaded.session && loaded.session.pages.length > 0 && loaded.session.pages[0].rawImage) {
+        const countLabel = `${loaded.session.pages.length} ${
+          loaded.session.pages.length === 1 ? 'página' : 'páginas'
+        }`;
+        const msg = loaded.migrationWarning
+          ? loaded.migrationWarning
+          : loaded.migratedFromLegacy
+            ? `Proyecto migrado a guardado por página (${countLabel}; respaldo anterior conservado).`
+            : `Capítulo restaurado desde IndexedDB (${countLabel}).`;
         applyRestoredChapter(
-          saved,
-          `Capítulo restaurado desde IndexedDB (${saved.pages.length} ${
-            saved.pages.length === 1 ? 'página' : 'páginas'
-          }).`,
+          loaded.session,
+          msg,
+          loaded.migrationWarning ? 'error' : 'info',
         );
         setSessionHydrated(true);
         return;
@@ -508,13 +524,15 @@ export function App() {
     };
   }, [activePage?.id, activePage?.inpaintedImage]);
 
-  // Auto-save full multi-page chapter to IndexedDB (debounced)
+  // Auto-save per-page chapter atomically to IndexedDB (incremental dirty-only, debounced)
   useEffect(() => {
     if (!sessionHydrated || pages.length === 0) return;
+    let cancelled = false;
     const timer = window.setTimeout(() => {
       const now = new Date().toISOString();
       const snapshot: ChapterProjectSession = {
         version: 2,
+        chapterId,
         savedAt: now,
         chapterTitle: activeProfile.seriesTitle,
         profileId: activeProfile.id,
@@ -522,13 +540,29 @@ export function App() {
         activePageIndex,
         pages,
       };
-      void saveActiveChapterToIdb(snapshot).then(() => {
-        setSessionSavedAt(new Date(now).toLocaleTimeString());
+      void saveActiveChapterToIdb(snapshot).then((res) => {
+        if (cancelled) return;
+        if (res.ok) {
+          setSessionSavedAt(new Date(now).toLocaleTimeString());
+        } else {
+          errorMonitor.report({
+            level: 'error',
+            source: 'system',
+            message: `Error guardando sesión en IndexedDB: ${res.error}`,
+          });
+          showToast(
+            `No se pudo guardar localmente (${res.error}). Se mantiene la versión anterior.`,
+            'error',
+          );
+        }
       });
     }, 650);
 
-    return () => window.clearTimeout(timer);
-  }, [sessionHydrated, activeProfile, activePageIndex, pages]);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [sessionHydrated, chapterId, activeProfile, activePageIndex, pages, showToast]);
 
   // Resolve fonts whenever active profile or custom fonts change
   useEffect(() => {
@@ -681,7 +715,11 @@ export function App() {
   const handleRemovePage = useCallback(
     (index: number) => {
       if (pages.length <= 1) return;
-      setPages((prev) => prev.filter((_, idx) => idx !== index));
+      setPages((prev) => {
+        const next = prev.filter((_, idx) => idx !== index);
+        revokeUnusedObjectUrls(prev, next);
+        return next;
+      });
       setActivePageIndex((curr) => {
         if (curr > index) return curr - 1;
         if (curr >= pages.length - 1) return Math.max(0, pages.length - 2);
@@ -706,11 +744,11 @@ export function App() {
       try {
         const newPages: ChapterPage[] = [];
         for (const file of imageFiles) {
-          const dataUrl = await readFileAsDataUrl(file);
+          const objectUrl = URL.createObjectURL(file);
           let width: number | undefined;
           let height: number | undefined;
           try {
-            const img = await loadImageElement(dataUrl);
+            const img = await loadImageElement(objectUrl);
             if (img.naturalWidth > 0 && img.naturalHeight > 0) {
               width = img.naturalWidth;
               height = img.naturalHeight;
@@ -719,7 +757,7 @@ export function App() {
             // Dimensions will be backfilled when activePage loads
           }
           newPages.push(
-            createChapterPage(file.name, dataUrl, {
+            createChapterPage(file.name, objectUrl, {
               width,
               height,
               isSamplePage: false,
@@ -728,6 +766,8 @@ export function App() {
         }
 
         if (mode === 'replace') {
+          revokeUnusedObjectUrls(pagesRef.current, newPages);
+          setChapterId(generateChapterId());
           setPages(newPages);
           setActivePageIndex(0);
           setSelectedBubbleId(null);
@@ -1452,9 +1492,11 @@ export function App() {
     }
   }, [pages, activeProfile, resolvedFonts, showToast]);
 
-  const handleExportProject = useCallback(() => {
+  const handleExportProject = useCallback(async () => {
+    if (pages.length === 0) return;
     const session: ChapterProjectSession = {
       version: 2,
+      chapterId,
       savedAt: new Date().toISOString(),
       chapterTitle: activeProfile.seriesTitle,
       profileId: activeProfile.id,
@@ -1462,9 +1504,30 @@ export function App() {
       activePageIndex,
       pages,
     };
-    exportChapterProjectFile(session, activeProfile.seriesTitle || activeProfile.id);
-    showToast(`Proyecto (.mtyper.json) exportado con ${pages.length} páginas.`);
-  }, [activeProfile, activePageIndex, pages, showToast]);
+    try {
+      await exportChapterProjectFile(
+        session,
+        activeProfile.seriesTitle || activeProfile.id,
+        (curr, total, fileName) => {
+          if (total > 3) {
+            setPipelineProgress({
+              stage: 'complete',
+              message: `Exportando proyecto (.mtyper.json) página ${curr}/${total} (${fileName})...`,
+              percent: Math.round((curr / total) * 100),
+            });
+          }
+        },
+      );
+      showToast(`Proyecto (.mtyper.json) exportado con ${pages.length} páginas.`);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Error al exportar el proyecto .mtyper.json.',
+        'error',
+      );
+    } finally {
+      setPipelineProgress(null);
+    }
+  }, [activeProfile, activePageIndex, chapterId, pages, showToast]);
 
   const handleImportProject = useCallback(
     async (file: File) => {
@@ -1555,7 +1618,7 @@ export function App() {
         onExportChapterZip={() => void handleExportChapterZip()}
         onExportScript={handleExportScript}
         onImportScript={(file) => void handleImportScript(file)}
-        onExportProject={handleExportProject}
+        onExportProject={() => void handleExportProject()}
         onImportProject={(file) => void handleImportProject(file)}
         sessionSavedAt={sessionSavedAt}
       />
