@@ -257,8 +257,9 @@ export class KonvaRenderDriver implements IRenderDriver {
   private activeCloneOffset: { x: number; y: number } | null = null;
   private activeCloneSourceCanvas: HTMLCanvasElement | null = null;
 
-  // Quick temporary pan state (Space + drag or Middle Mouse Button drag)
+  // Quick temporary pan state (Space + drag or Middle Mouse Button drag) & Alt modifier state
   private isSpacePanHeld = false;
+  private isAltHeld = false;
   private isTempPanning = false;
   private panLastClientPos: { x: number; y: number } | null = null;
   private containerEl: HTMLDivElement | null = null;
@@ -302,8 +303,12 @@ export class KonvaRenderDriver implements IRenderDriver {
     } else if (this.toolMode === 'draw-bubble' || this.toolMode === 'eyedropper') {
       container.style.cursor = 'crosshair';
     } else if (this.toolMode === 'brush' || this.toolMode === 'clone') {
-      const target = resolveTargetBrushLayer(this.layers, this.activeLayerId);
-      container.style.cursor = !target || target.locked ? 'not-allowed' : 'none';
+      if (this.isAltHeld) {
+        container.style.cursor = 'crosshair';
+      } else {
+        const target = resolveTargetBrushLayer(this.layers, this.activeLayerId);
+        container.style.cursor = !target || target.locked ? 'not-allowed' : 'none';
+      }
     } else {
       container.style.cursor = 'default';
     }
@@ -820,6 +825,20 @@ export class KonvaRenderDriver implements IRenderDriver {
       }
 
       if (this.toolMode === 'brush') {
+        const pt = this.getRelativePointerPosition();
+        if (!pt) return;
+
+        // Photoshop-style Alt+click while in Brush samples color as temporary Eyedropper
+        // without drawing a stroke; releasing Alt returns immediately to Brush in Color mode
+        if (mouseEvt.altKey) {
+          evt.evt.preventDefault();
+          const hex = this.sampleColorAt(pt);
+          if (hex) {
+            this.callbacks.onPickColor?.(hex);
+          }
+          return;
+        }
+
         const targetBrushLayer = resolveTargetBrushLayer(this.layers, this.activeLayerId);
         if (!targetBrushLayer) {
           this.callbacks.onBrushBlockedByLock?.('Sin capa de Pincel (crea una con + Pincel)');
@@ -831,8 +850,7 @@ export class KonvaRenderDriver implements IRenderDriver {
         }
 
         const kBrushLayer = this.konvaLayers.get(targetBrushLayer.id);
-        const pt = this.getRelativePointerPosition();
-        if (!pt || !kBrushLayer) return;
+        if (!kBrushLayer) return;
 
         const effectiveMode: BrushMode =
           this.brushConfig.mode === 'clone' ? 'white' : this.brushConfig.mode;
@@ -885,7 +903,7 @@ export class KonvaRenderDriver implements IRenderDriver {
       if ((this.toolMode === 'brush' || this.toolMode === 'clone') && this.brushCursorRing && pt) {
         const target = resolveTargetBrushLayer(this.layers, this.activeLayerId);
         const canPaint = Boolean(target && !target.locked && target.visible);
-        if (canPaint) {
+        if (canPaint && !this.isAltHeld) {
           this.brushCursorRing.position({ x: pt.x, y: pt.y });
           this.brushCursorRing.radius(this.brushConfig.size / 2);
           this.brushCursorRing.stroke(
@@ -1512,6 +1530,16 @@ export class KonvaRenderDriver implements IRenderDriver {
     for (const group of this.bubbleOverlayGroups.values()) {
       const locked = Boolean(group.getAttr('isLocked'));
       group.draggable(!active && !locked && this.toolMode === 'select');
+    }
+    this.updateContainerCursor();
+  }
+
+  setAltKeyHeld(active: boolean): void {
+    if (this.isAltHeld === active) return;
+    this.isAltHeld = active;
+    if (active && this.brushCursorRing) {
+      this.brushCursorRing.visible(false);
+      this.getGuidesLayer()?.batchDraw();
     }
     this.updateContainerCursor();
   }

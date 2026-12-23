@@ -118,10 +118,14 @@ export function MangaCanvas({
     });
     observer.observe(el);
 
+    let altIntercepted = false;
+
     const onKeyDown = (e: KeyboardEvent) => {
-      // Prevent Alt / Alt+click from activating the OS/Electron window menu while cloning
-      if (e.key === 'Alt' && toolModeRef.current === 'clone') {
+      // Prevent Alt / Alt+click from activating the OS/Electron window menu in Brush (eyedropper) and Clone (source)
+      if (e.key === 'Alt' && (toolModeRef.current === 'clone' || toolModeRef.current === 'brush')) {
         e.preventDefault();
+        altIntercepted = true;
+        driver.setAltKeyHeld?.(true);
         return;
       }
       if (e.code !== 'Space') return;
@@ -140,8 +144,16 @@ export function MangaCanvas({
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.key === 'Alt' && toolModeRef.current === 'clone') {
-        e.preventDefault();
+      if (e.key === 'Alt') {
+        if (
+          altIntercepted ||
+          toolModeRef.current === 'clone' ||
+          toolModeRef.current === 'brush'
+        ) {
+          e.preventDefault();
+        }
+        altIntercepted = false;
+        driver.setAltKeyHeld?.(false);
         return;
       }
       if (e.code === 'Space') {
@@ -150,6 +162,8 @@ export function MangaCanvas({
     };
 
     const onBlur = () => {
+      altIntercepted = false;
+      driver.setAltKeyHeld?.(false);
       driver.setTemporaryPan(false);
     };
 

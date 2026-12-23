@@ -712,6 +712,9 @@ export function EditorToolbar({
             </div>
 
             <div className="flex items-center gap-1.5">
+              <span className="hidden text-[10px] text-zinc-500 2xl:inline">
+                <kbd className="rounded bg-zinc-800 px-1 text-zinc-300">Alt</kbd>+clic: color
+              </span>
               <button
                 type="button"
                 disabled={brushStrokeCount === 0}

@@ -87,6 +87,8 @@ export interface IRenderDriver {
   setToolMode(mode: CanvasToolMode): void;
   /** Enables quick pan override (e.g. while holding Space) without changing the active tool */
   setTemporaryPan?(active: boolean): void;
+  /** Tracks Alt key hold for temporary Brush Eyedropper / Clone source crosshair feedback */
+  setAltKeyHeld?(active: boolean): void;
   setLayerVisibility(visibility: LayerVisibility): void;
 
   setViewport(viewport: Partial<ViewportState>): void;

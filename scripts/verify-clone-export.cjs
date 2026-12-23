@@ -186,6 +186,25 @@ app.whenReady().then(async () => {
         const sampledHexText = document.body.innerText.includes('#FF3366');
         assert(sampledHexText, 'Eyedropper did not sample prior visible retouch #FF3366');
 
+        // 2b. Test Brush (P) Alt+click temporary Eyedropper + Alt menu suppression + returning to Brush Color mode
+        await clickTool('Pincel');
+        const whiteModeBtn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent && b.textContent.trim() === 'Blanco');
+        if (whiteModeBtn) whiteModeBtn.click();
+        await wait(80);
+        const brushAltDown = new KeyboardEvent('keydown', { key: 'Alt', altKey: true, bubbles: true, cancelable: true });
+        window.dispatchEvent(brushAltDown);
+        dispatchMouse('mousedown', retouchX, retouchY, { altKey: true });
+        dispatchMouse('mouseup', retouchX, retouchY, { altKey: true });
+        const brushAltUp = new KeyboardEvent('keyup', { key: 'Alt', altKey: false, bubbles: true, cancelable: true });
+        window.dispatchEvent(brushAltUp);
+        await wait(140);
+        assert(brushAltDown.defaultPrevented && brushAltUp.defaultPrevented, 'Alt in Brush mode did not preventDefault');
+        const brushBtnAfterAlt = document.querySelector('nav[aria-label="Herramientas del lienzo"] button[aria-label^="Pincel"]');
+        assert(brushBtnAfterAlt && brushBtnAfterAlt.getAttribute('aria-pressed') === 'true', 'Should remain in Brush tool after releasing Alt');
+        const projAfterBrushAlt = await exportProjectJson();
+        const brushCountAfterAlt = projAfterBrushAlt.session.pages[0].layers.find((l) => l.kind === 'brush').strokes.length;
+        assert(brushCountAfterAlt === 1, 'Alt+click in Brush should sample color without painting a stroke (len=' + brushCountAfterAlt + ')');
+
         // 3. Test Clone (S): Alt keydown/keyup preventDefault + Alt+click source over retouch
         await clickTool('Clonar');
         const altDown = new KeyboardEvent('keydown', { key: 'Alt', altKey: true, bubbles: true, cancelable: true });
