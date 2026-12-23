@@ -89,7 +89,7 @@ export interface BoundingBox {
   rotation?: number;
 }
 
-export type BrushMode = 'white' | 'black' | 'screentone';
+export type BrushMode = 'white' | 'black' | 'screentone' | 'custom' | 'clone';
 
 export interface BrushConfig {
   mode: BrushMode;
@@ -99,6 +99,21 @@ export interface BrushConfig {
   opacity: number;
   /** Halftone dot spacing for screentone mode (px) */
   screentoneSpacing?: number;
+  /** Hex color (#rrggbb) sampled via Eyedropper or chosen for `custom` brush mode */
+  customColor?: string;
+}
+
+export interface CloneStrokePatch {
+  /** Tight patch origin X in base-image pixel space */
+  x: number;
+  /** Tight patch origin Y in base-image pixel space */
+  y: number;
+  /** Tight patch width in base-image pixels */
+  width: number;
+  /** Tight patch height in base-image pixels */
+  height: number;
+  /** Compact transparent image data URL (WebP with alpha or PNG fallback) of baked cloned pixels */
+  dataUrl: string;
 }
 
 export interface BrushStroke {
@@ -108,6 +123,12 @@ export interface BrushStroke {
   opacity: number;
   /** Flattened [x1, y1, x2, y2, ...] coordinates in base-image pixel space */
   points: number[];
+  /** Hex color used when `mode === 'custom'` */
+  color?: string;
+  /** Source-to-destination offset (sx - dx, sy - dy) used when `mode === 'clone'` */
+  cloneOffset?: { x: number; y: number };
+  /** Immutable baked pixel patch for `mode === 'clone'` so re-cleaning or hiding layers never alters it */
+  clonePatch?: CloneStrokePatch;
 }
 
 export interface MangaBubble {
@@ -137,6 +158,10 @@ export interface MangaBubble {
   fontScale?: number;
   /** Optional custom text/SFX layer ID this bubble belongs to (defaults to built-in typesetting layer) */
   layerId?: string;
+  /** Stable unique code (e.g. `MT-7K4P9Q`) derived from fixed IDs for external AI export/import */
+  translationCode?: string;
+  /** True when the user created, moved, resized, or edited this bubble manually (protected from batch overwrite) */
+  manuallyEdited?: boolean;
   locked?: boolean;
   visible?: boolean;
 }
@@ -146,6 +171,8 @@ export interface ProjectProfile {
   name: string;
   seriesTitle: string;
   description: string;
+  /** Optional translation & tone notes for the series (characters, register, honorifics) exported for AI */
+  seriesNotes?: string;
   sourceLang: string;
   targetLang: string;
   readingDirection: 'rtl' | 'ltr';
@@ -442,6 +469,9 @@ export function validateProjectProfile(input: unknown): ProfileValidationResult 
           ? input.seriesTitle.trim()
           : input.name.trim(),
       description: typeof input.description === 'string' ? input.description : '',
+      ...(typeof input.seriesNotes === 'string' && input.seriesNotes.trim()
+        ? { seriesNotes: input.seriesNotes }
+        : {}),
       sourceLang: typeof input.sourceLang === 'string' && input.sourceLang ? input.sourceLang : 'ja',
       targetLang: typeof input.targetLang === 'string' && input.targetLang ? input.targetLang : 'es',
       readingDirection: input.readingDirection === 'ltr' ? 'ltr' : 'rtl',

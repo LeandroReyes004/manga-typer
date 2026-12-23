@@ -127,10 +127,12 @@ export function ProfileManagerModal({
 
   const handleCommit = () => {
     if (!draft.name.trim()) return;
+    const trimmedNotes = (draft.seriesNotes ?? '').trim();
     const finalProfile: ProjectProfile = {
       ...draft,
       name: draft.name.trim(),
       seriesTitle: draft.seriesTitle.trim() || draft.name.trim(),
+      seriesNotes: trimmedNotes || undefined,
       glossary: parseGlossaryText(glossaryText),
       updatedAt: new Date().toISOString(),
     };
@@ -472,6 +474,21 @@ export function ProfileManagerModal({
                   </label>
                 </div>
               </div>
+            </div>
+
+            {/* Series Notes for AI Translation */}
+            <div className="space-y-1.5 rounded-lg border border-zinc-800 bg-zinc-900/40 p-3">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-zinc-300 uppercase">
+                <BookOpen className="h-3.5 w-3.5 text-sky-400" />
+                <span>Notas de la Serie (contexto y trato para IA)</span>
+              </div>
+              <textarea
+                rows={3}
+                value={draft.seriesNotes ?? ''}
+                onChange={(e) => setDraft({ ...draft, seriesNotes: e.target.value })}
+                placeholder="Ej. Protagonista serio, habla de usted a los mayores. Mantener honoríficos (-san, -senpai). Tono oscuro sin modismos regionales."
+                className="w-full resize-none rounded-md border border-zinc-800 bg-zinc-950 p-2 text-xs text-zinc-100 outline-none focus:border-indigo-500"
+              />
             </div>
 
             {/* Own Series Glossary */}

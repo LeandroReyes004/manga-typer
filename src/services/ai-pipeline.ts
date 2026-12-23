@@ -7,6 +7,7 @@ import type {
 } from '../core/types/project-profile';
 import { TEXT_ROLES } from '../core/types/project-profile';
 import { autoCleanBalloonsOnCanvas } from './canvas-inpainter';
+import { imageSrcToDataUrl } from './project-session-storage';
 import {
   extractAndTranslateCropsWithGeminiVision,
   GEMINI_MODEL,
@@ -508,10 +509,14 @@ export class BackendOcrProvider implements IOcrProvider {
           }))
         : undefined;
 
+    const payloadImage = imageDataUrl.startsWith('data:')
+      ? imageDataUrl
+      : await imageSrcToDataUrl(imageDataUrl);
+
     const res = await fetch(this.endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ image: imageDataUrl, width, height, boxes }),
+      body: JSON.stringify({ image: payloadImage, width, height, boxes }),
     });
 
     if (!res.ok) {
@@ -547,6 +552,7 @@ export class LocalOnnxInpaintProvider implements IInpaintProvider {
   private readonly smartSkipWhite: boolean;
   private readonly maskPaddingPx: number;
   private readonly maskMode: CleanerMaskMode;
+  private readonly sourceLang?: SourceLanguageOption;
   private readonly onSkippedUnsafe?: (ids: string[]) => void;
 
   constructor(
@@ -555,11 +561,13 @@ export class LocalOnnxInpaintProvider implements IInpaintProvider {
     maskPaddingPx = 10,
     maskMode: CleanerMaskMode = 'text-smart',
     onSkippedUnsafe?: (ids: string[]) => void,
+    sourceLang?: SourceLanguageOption,
   ) {
     this.engine = engine;
     this.smartSkipWhite = smartSkipWhite;
     this.maskPaddingPx = maskPaddingPx;
     this.maskMode = maskMode;
+    this.sourceLang = sourceLang;
     this.onSkippedUnsafe = onSkippedUnsafe;
     this.name =
       engine === 'lama-manga-fp16'
@@ -581,6 +589,7 @@ export class LocalOnnxInpaintProvider implements IInpaintProvider {
       smartSkipWhite: this.smartSkipWhite,
       maskPaddingPx: this.maskPaddingPx,
       maskMode: this.maskMode,
+      sourceLang: this.sourceLang,
       onProgress: (p) =>
         onProgress?.({
           stage: 'inpaint',
@@ -971,6 +980,7 @@ export class AIPipelineOrchestrator {
       (skippedIds) => {
         this.lastSkippedUnsafeIds = skippedIds;
       },
+      this.config.sourceLang,
     );
   }
 
@@ -1375,16 +1385,35 @@ export class AIPipelineOrchestrator {
     bubble: MangaBubble,
     onProgress?: (event: PipelineProgressEvent) => void,
   ): Promise<string> {
+    return this.runBubblesInpaint(imageElement, existingInpaintedImage, [bubble], onProgress);
+  }
+
+  /**
+   * Cleans ONLY the specified `targetBubbles` using the exact existing cleaner without modifying
+   * any inpainting/mask algorithm. When `existingInpaintedImage` is provided (partially cleaned page),
+   * previously cleaned bubbles remain intact on the output image.
+   */
+  async runBubblesInpaint(
+    imageElement: HTMLImageElement,
+    existingInpaintedImage: HTMLImageElement | null,
+    targetBubbles: MangaBubble[],
+    onProgress?: (event: PipelineProgressEvent) => void,
+  ): Promise<string> {
     this.lastSkippedUnsafeIds = [];
     if (this.config.mode === 'backend-server') {
       const provider = new BackendInpaintProvider(this.config.serverUrl);
-      return provider.inpaintRegions(existingInpaintedImage ?? imageElement, [bubble], onProgress);
+      return provider.inpaintRegions(
+        existingInpaintedImage ?? imageElement,
+        targetBubbles,
+        onProgress,
+      );
     }
-    const result = await localInpaintService.inpaintBalloons(imageElement, [bubble], {
+    const result = await localInpaintService.inpaintBalloons(imageElement, targetBubbles, {
       engine: this.config.localCleanerEngine,
       smartSkipWhite: this.config.cleanerSmartSkipWhite,
       maskPaddingPx: this.config.cleanerMaskPaddingPx,
       maskMode: this.config.cleanerMaskMode,
+      sourceLang: this.config.sourceLang,
       existingInpaintedImage,
       onProgress: (p) =>
         onProgress?.({
@@ -1433,7 +1462,7 @@ export class AIPipelineOrchestrator {
     existingBubbles: MangaBubble[],
     isSamplePage: boolean,
     onProgress?: (event: PipelineProgressEvent) => void,
-  ): Promise<{ bubbles: MangaBubble[]; inpaintedUrl: string }> {
+  ): Promise<{ bubbles: MangaBubble[]; inpaintedUrl: string; translationError?: string }> {
     const width = imageElement.naturalWidth || imageElement.width;
     const height = imageElement.naturalHeight || imageElement.height;
 
@@ -1552,9 +1581,16 @@ export class AIPipelineOrchestrator {
             : `Traduciendo con perfil "${profile.name}"...`,
       percent: 82,
     });
-    const translatedBubbles = await this.runTranslation(detectedBubbles, profile, onProgress);
 
-    onProgress?.({ stage: 'complete', message: 'Pipeline completado', percent: 100 });
-    return { bubbles: translatedBubbles, inpaintedUrl };
+    try {
+      const translatedBubbles = await this.runTranslation(detectedBubbles, profile, onProgress);
+      onProgress?.({ stage: 'complete', message: 'Pipeline completado', percent: 100 });
+      return { bubbles: translatedBubbles, inpaintedUrl };
+    } catch (err) {
+      // Preserve local OCR + cleaned image even if the cloud translation API key fails!
+      const translationError =
+        err instanceof Error ? err.message : 'Error al traducir con la API.';
+      return { bubbles: detectedBubbles, inpaintedUrl, translationError };
+    }
   }
 }

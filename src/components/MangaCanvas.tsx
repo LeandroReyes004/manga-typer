@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ImagePlus, Maximize2, ZoomIn, ZoomOut } from 'lucide-react';
+import { ImagePlus } from 'lucide-react';
 import type {
   CanvasToolMode,
   IRenderDriver,
@@ -19,13 +19,15 @@ interface MangaCanvasProps {
   renderedBubbles: RenderedBubblePayload[];
   selectedBubbleId: string | null;
   toolMode: CanvasToolMode;
-  viewport: ViewportState;
   onViewportChange: (vp: ViewportState) => void;
   onSelectBubble: (id: string | null) => void;
   onUpdateBubbleBox: (id: string, box: BoundingBox) => void;
   onCreateBubbleBox: (box: BoundingBox) => void;
   onAddBrushStroke: (stroke: BrushStroke, layerId: string) => void;
   onBrushBlockedByLock: (layerName: string) => void;
+  onPickColor: (hex: string) => void;
+  onCloneSourceChange: (point: { x: number; y: number } | null) => void;
+  onCloneSourceMissing: () => void;
   onDropFiles: (files: File[]) => void;
   onDropTesterConfig?: (file: File) => void;
   onDriverReady: (driver: IRenderDriver) => void;
@@ -40,13 +42,15 @@ export function MangaCanvas({
   renderedBubbles,
   selectedBubbleId,
   toolMode,
-  viewport,
   onViewportChange,
   onSelectBubble,
   onUpdateBubbleBox,
   onCreateBubbleBox,
   onAddBrushStroke,
   onBrushBlockedByLock,
+  onPickColor,
+  onCloneSourceChange,
+  onCloneSourceMissing,
   onDropFiles,
   onDropTesterConfig,
   onDriverReady,
@@ -55,6 +59,9 @@ export function MangaCanvas({
   const driverRef = useRef<IRenderDriver | null>(null);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
 
+  const toolModeRef = useRef<CanvasToolMode>(toolMode);
+  toolModeRef.current = toolMode;
+
   const callbacksRef = useRef({
     onViewportChange,
     onSelectBubble,
@@ -62,6 +69,9 @@ export function MangaCanvas({
     onCreateBubbleBox,
     onAddBrushStroke,
     onBrushBlockedByLock,
+    onPickColor,
+    onCloneSourceChange,
+    onCloneSourceMissing,
   });
   callbacksRef.current = {
     onViewportChange,
@@ -70,6 +80,9 @@ export function MangaCanvas({
     onCreateBubbleBox,
     onAddBrushStroke,
     onBrushBlockedByLock,
+    onPickColor,
+    onCloneSourceChange,
+    onCloneSourceMissing,
   };
 
   useEffect(() => {
@@ -88,6 +101,9 @@ export function MangaCanvas({
         callbacksRef.current.onAddBrushStroke(stroke, layerId),
       onBrushBlockedByLock: (layerName) =>
         callbacksRef.current.onBrushBlockedByLock(layerName),
+      onPickColor: (hex) => callbacksRef.current.onPickColor(hex),
+      onCloneSourceChange: (point) => callbacksRef.current.onCloneSourceChange(point),
+      onCloneSourceMissing: () => callbacksRef.current.onCloneSourceMissing(),
       onViewportChange: (vp) => callbacksRef.current.onViewportChange(vp),
     });
 
@@ -102,7 +118,16 @@ export function MangaCanvas({
     });
     observer.observe(el);
 
+    let altIntercepted = false;
+
     const onKeyDown = (e: KeyboardEvent) => {
+      // Prevent Alt / Alt+click from activating the OS/Electron window menu in Brush (eyedropper) and Clone (source)
+      if (e.key === 'Alt' && (toolModeRef.current === 'clone' || toolModeRef.current === 'brush')) {
+        e.preventDefault();
+        altIntercepted = true;
+        driver.setAltKeyHeld?.(true);
+        return;
+      }
       if (e.code !== 'Space') return;
       const target = e.target as HTMLElement | null;
       if (
@@ -119,22 +144,36 @@ export function MangaCanvas({
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Alt') {
+        if (
+          altIntercepted ||
+          toolModeRef.current === 'clone' ||
+          toolModeRef.current === 'brush'
+        ) {
+          e.preventDefault();
+        }
+        altIntercepted = false;
+        driver.setAltKeyHeld?.(false);
+        return;
+      }
       if (e.code === 'Space') {
         driver.setTemporaryPan(false);
       }
     };
 
     const onBlur = () => {
+      altIntercepted = false;
+      driver.setAltKeyHeld?.(false);
       driver.setTemporaryPan(false);
     };
 
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
     window.addEventListener('blur', onBlur);
 
     return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
       window.removeEventListener('blur', onBlur);
       observer.disconnect();
       driver.dispose();
@@ -182,17 +221,6 @@ export function MangaCanvas({
     driverRef.current?.renderBubbles(renderedBubbles);
   }, [renderedBubbles]);
 
-  const handleZoom = (delta: number) => {
-    const driver = driverRef.current;
-    if (!driver) return;
-    const current = driver.getViewport();
-    driver.setViewport({ scale: current.scale * delta });
-  };
-
-  const handleFit = () => {
-    driverRef.current?.fitToContainer();
-  };
-
   return (
     <main
       onDragOver={(e) => {
@@ -234,55 +262,6 @@ export function MangaCanvas({
           </div>
         </div>
       )}
-
-      {/* Bottom floating HUD */}
-      <div className="pointer-events-none absolute right-4 bottom-4 left-4 flex items-center justify-between">
-        <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-zinc-800/90 bg-zinc-950/90 px-3 py-1 text-[11px] text-zinc-400 shadow-lg backdrop-blur">
-          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-          <span>{driverRef.current?.driverName ?? 'Konva.js Canvas2D Adapter'}</span>
-          {toolMode === 'draw-bubble' && (
-            <span className="ml-1 rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] text-indigo-300">
-              Arrastra para encerrar globos · Space o Rueda + arrastrar para mover
-            </span>
-          )}
-          {toolMode === 'brush' && (
-            <span className="ml-1 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] text-emerald-300">
-              Pinta sobre la capa Pincel activa · Ctrl+Z deshace
-            </span>
-          )}
-        </div>
-
-        <div className="pointer-events-auto flex items-center gap-1 rounded-full border border-zinc-800/90 bg-zinc-950/90 p-1 shadow-lg backdrop-blur">
-          <button
-            type="button"
-            onClick={() => handleZoom(0.85)}
-            title="Alejar"
-            className="rounded-full p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
-          >
-            <ZoomOut className="h-3.5 w-3.5" />
-          </button>
-          <span className="min-w-11 text-center font-mono text-[11px] text-zinc-200">
-            {Math.round(viewport.scale * 100)}%
-          </span>
-          <button
-            type="button"
-            onClick={() => handleZoom(1.18)}
-            title="Acercar"
-            className="rounded-full p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
-          >
-            <ZoomIn className="h-3.5 w-3.5" />
-          </button>
-          <div className="mx-0.5 h-4 w-px bg-zinc-800" />
-          <button
-            type="button"
-            onClick={handleFit}
-            title="Ajustar página a pantalla"
-            className="rounded-full p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
-          >
-            <Maximize2 className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      </div>
     </main>
   );
 }

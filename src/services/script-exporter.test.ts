@@ -132,4 +132,147 @@ describe('script-exporter TXT/MD and CSV round-trip', () => {
     expect(applied.pages[0].balloons[0].sourceText).toBe('THE ONE I THREW AWAY');
     expect(applied.pages[0].balloons[0].translatedText).toBe('El que tiré en el almacén');
   });
+
+  it('preserves position, size, rotation (including negative) and shape across layout JSON, CSV, and TXT — both on empty pages and when updating existing bubbles', () => {
+    const richPages = [
+      createChapterPage('01.jpg', 'data:image/png;base64,AAA', {
+        width: 1000,
+        height: 1500,
+        balloons: [
+          {
+            id: 'b1',
+            bbox: { x: -12, y: 180, width: 220, height: 110, rotation: -17 },
+            shape: 'spiky',
+            role: 'shout',
+            sourceText: 'STOP!',
+            translatedText: '¡ALTO!',
+          },
+          {
+            id: 'b2',
+            bbox: { x: 410, y: 720, width: 190, height: 95, rotation: 22 },
+            shape: 'cloud',
+            role: 'thought',
+            sourceText: 'Why...?',
+            translatedText: '¿Por qué...?',
+          },
+        ],
+      }),
+    ];
+
+    // 1. Layout JSON -> empty page (same size) & existing page (with stale coords/shape)
+    const jsonText = buildScriptWithCoordinatesJson(richPages, profile);
+    const jsonEntries = parseImportedScript(jsonText, 'cap.mtyper-layout.json', profile);
+    expect(jsonEntries[0].bbox).toEqual({ x: -12, y: 180, width: 220, height: 110, rotation: -17 });
+    expect(jsonEntries[0].shape).toBe('spiky');
+    expect(jsonEntries[1].bbox).toEqual({ x: 410, y: 720, width: 190, height: 95, rotation: 22 });
+    expect(jsonEntries[1].shape).toBe('cloud');
+
+    const staleExistingPages = [
+      createChapterPage('01.jpg', 'data:image/png;base64,AAA', {
+        width: 1000,
+        height: 1500,
+        balloons: [
+          {
+            id: 'b1',
+            bbox: { x: 1, y: 1, width: 50, height: 50, rotation: 0 },
+            shape: 'ellipse',
+            role: 'dialogue',
+            sourceText: 'STOP!',
+            translatedText: '',
+          },
+          {
+            id: 'b2',
+            bbox: { x: 2, y: 2, width: 50, height: 50, rotation: 5 },
+            shape: 'rectangle',
+            role: 'dialogue',
+            sourceText: 'Why...?',
+            translatedText: '',
+          },
+        ],
+      }),
+    ];
+
+    const updatedFromJson = applyImportedScriptToPages(staleExistingPages, jsonEntries);
+    expect(updatedFromJson.updatedCount).toBe(2);
+    expect(updatedFromJson.pages[0].balloons[0].bbox).toEqual({
+      x: -12,
+      y: 180,
+      width: 220,
+      height: 110,
+      rotation: -17,
+    });
+    expect(updatedFromJson.pages[0].balloons[0].shape).toBe('spiky');
+    expect(updatedFromJson.pages[0].balloons[1].bbox).toEqual({
+      x: 410,
+      y: 720,
+      width: 190,
+      height: 95,
+      rotation: 22,
+    });
+    expect(updatedFromJson.pages[0].balloons[1].shape).toBe('cloud');
+
+    // 2. CSV -> empty page
+    const csvText = buildTranslationScriptCsv(richPages, profile);
+    const csvEntries = parseImportedScript(csvText, 'cap.csv', profile);
+    const fromCsv = applyImportedScriptToPages(
+      [createChapterPage('01.jpg', 'data:image/png;base64,AAA', { width: 1000, height: 1500, balloons: [] })],
+      csvEntries,
+    );
+    expect(fromCsv.createdCount).toBe(2);
+    expect(fromCsv.pages[0].balloons[0].bbox).toEqual({
+      x: -12,
+      y: 180,
+      width: 220,
+      height: 110,
+      rotation: -17,
+    });
+    expect(fromCsv.pages[0].balloons[0].shape).toBe('spiky');
+    expect(fromCsv.pages[0].balloons[1].bbox).toEqual({
+      x: 410,
+      y: 720,
+      width: 190,
+      height: 95,
+      rotation: 22,
+    });
+    expect(fromCsv.pages[0].balloons[1].shape).toBe('cloud');
+
+    // 3. TXT -> empty page (including negative X, rotation, and shape)
+    const txtText = buildTranslationScriptText(richPages, profile);
+    const txtEntries = parseImportedScript(txtText, 'cap.txt', profile);
+    const fromTxt = applyImportedScriptToPages(
+      [createChapterPage('01.jpg', 'data:image/png;base64,AAA', { width: 1000, height: 1500, balloons: [] })],
+      txtEntries,
+    );
+    expect(fromTxt.createdCount).toBe(2);
+    expect(fromTxt.pages[0].balloons[0].bbox).toEqual({
+      x: -12,
+      y: 180,
+      width: 220,
+      height: 110,
+      rotation: -17,
+    });
+    expect(fromTxt.pages[0].balloons[0].shape).toBe('spiky');
+    expect(fromTxt.pages[0].balloons[1].bbox).toEqual({
+      x: 410,
+      y: 720,
+      width: 190,
+      height: 95,
+      rotation: 22,
+    });
+    expect(fromTxt.pages[0].balloons[1].shape).toBe('cloud');
+
+    // 4. Plain TXT without coordinates still preserves existing bubble geometry untouched
+    const plainTextOnly = '=== Página 1 (01.jpg) ===\n\n#1 [Grito]\nOriginal: STOP!\nTraducción: ¡DETENTE!\n';
+    const plainEntries = parseImportedScript(plainTextOnly, 'solo-texto.txt', profile);
+    const appliedPlain = applyImportedScriptToPages(richPages, plainEntries);
+    expect(appliedPlain.pages[0].balloons[0].translatedText).toBe('¡DETENTE!');
+    expect(appliedPlain.pages[0].balloons[0].bbox).toEqual({
+      x: -12,
+      y: 180,
+      width: 220,
+      height: 110,
+      rotation: -17,
+    });
+    expect(appliedPlain.pages[0].balloons[0].shape).toBe('spiky');
+  });
 });

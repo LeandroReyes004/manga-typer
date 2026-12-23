@@ -24,7 +24,11 @@ import {
 
 type FilterTab = 'all' | 'error' | 'warn' | 'network';
 
-export function DiagnosticsMonitor() {
+interface DiagnosticsMonitorProps {
+  variant?: 'floating' | 'inline';
+}
+
+export function DiagnosticsMonitor({ variant = 'floating' }: DiagnosticsMonitorProps) {
   const entries = useSyncExternalStore(
     (cb) => errorMonitor.subscribe(cb),
     () => errorMonitor.getEntries(),
@@ -108,54 +112,65 @@ export function DiagnosticsMonitor() {
     return 'border-sky-500/40 bg-sky-500/15 text-sky-300';
   };
 
+  const triggerButton = (
+    <button
+      type="button"
+      onClick={handleToggleOpen}
+      title="Abrir Monitor de Estado y Capturador de Errores"
+      className={`flex shrink-0 items-center gap-1.5 border font-medium transition ${
+        variant === 'inline'
+          ? 'rounded-md px-2.5 py-1 text-[11px]'
+          : 'gap-2 rounded-full px-3 py-1.5 text-[11px] shadow-lg backdrop-blur-md'
+      } ${
+        badgeStatus === 'error'
+          ? 'border-rose-500/60 bg-rose-950/90 text-rose-100 hover:bg-rose-900/90'
+          : badgeStatus === 'warn'
+            ? 'border-amber-500/50 bg-amber-950/85 text-amber-100 hover:bg-amber-900/85'
+            : 'border-zinc-700/80 bg-zinc-900/90 text-zinc-200 hover:border-emerald-500/50 hover:bg-zinc-800/95'
+      }`}
+    >
+      <span className="relative flex h-2 w-2">
+        <span
+          className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-60 ${
+            badgeStatus === 'error'
+              ? 'bg-rose-400'
+              : badgeStatus === 'warn'
+                ? 'bg-amber-400'
+                : 'bg-emerald-400'
+          }`}
+        />
+        <span
+          className={`relative inline-flex h-2 w-2 rounded-full ${
+            badgeStatus === 'error'
+              ? 'bg-rose-500'
+              : badgeStatus === 'warn'
+                ? 'bg-amber-400'
+                : 'bg-emerald-400'
+          }`}
+        />
+      </span>
+
+      {isDesktop && <Monitor className="h-3 w-3 text-indigo-400" />}
+
+      <span>
+        {badgeStatus === 'error'
+          ? `${counts.errors} ${counts.errors === 1 ? 'error' : 'errores'}`
+          : badgeStatus === 'warn'
+            ? `${counts.warnings} ${counts.warnings === 1 ? 'aviso' : 'avisos'}`
+            : 'Sistema OK'}
+      </span>
+    </button>
+  );
+
   return (
     <>
-      {/* Always-visible Live System Health & Error Pill (bottom-right) */}
-      <div className="fixed right-3 bottom-3 z-40 flex items-center gap-1.5">
-        <button
-          type="button"
-          onClick={handleToggleOpen}
-          title="Abrir Monitor de Estado y Capturador de Errores"
-          className={`flex items-center gap-2 rounded-full border px-3 py-1.5 text-[11px] font-medium shadow-lg backdrop-blur-md transition ${
-            badgeStatus === 'error'
-              ? 'border-rose-500/60 bg-rose-950/90 text-rose-100 hover:bg-rose-900/90'
-              : badgeStatus === 'warn'
-                ? 'border-amber-500/50 bg-amber-950/85 text-amber-100 hover:bg-amber-900/85'
-                : 'border-zinc-700/80 bg-zinc-900/90 text-zinc-200 hover:border-emerald-500/50 hover:bg-zinc-800/95'
-          }`}
-        >
-          <span className="relative flex h-2 w-2">
-            <span
-              className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-60 ${
-                badgeStatus === 'error'
-                  ? 'bg-rose-400'
-                  : badgeStatus === 'warn'
-                    ? 'bg-amber-400'
-                    : 'bg-emerald-400'
-              }`}
-            />
-            <span
-              className={`relative inline-flex h-2 w-2 rounded-full ${
-                badgeStatus === 'error'
-                  ? 'bg-rose-500'
-                  : badgeStatus === 'warn'
-                    ? 'bg-amber-400'
-                    : 'bg-emerald-400'
-              }`}
-            />
-          </span>
-
-          {isDesktop && <Monitor className="h-3 w-3 text-indigo-400" />}
-
-          <span>
-            {badgeStatus === 'error'
-              ? `${counts.errors} ${counts.errors === 1 ? 'error' : 'errores'}`
-              : badgeStatus === 'warn'
-                ? `${counts.warnings} ${counts.warnings === 1 ? 'aviso' : 'avisos'}`
-                : 'Sistema OK'}
-          </span>
-        </button>
-      </div>
+      {variant === 'inline' ? (
+        triggerButton
+      ) : (
+        <div className="fixed right-3 bottom-3 z-40 flex items-center gap-1.5">
+          {triggerButton}
+        </div>
+      )}
 
       {/* Diagnostic Drawer / Modal */}
       {open && (

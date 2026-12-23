@@ -19,6 +19,7 @@ export interface AutoDetectFilterConfig {
 export interface NativeDetectorCacheInfo {
   detectorCached: boolean;
   ocrDetCached: boolean;
+  ocrDetKoCached?: boolean;
   ocrEnCached: boolean;
   ocrKoCached: boolean;
   ocrJaCached: boolean;
@@ -277,14 +278,22 @@ function refineRoleFromOcrText(role: TextRole, text: string): TextRole {
   return role;
 }
 
+/**
+ * Returns the calibrated crop padding (px) for RapidOCR line detection.
+ * - Korean (`ko`): `4px` (validated on DEV Tira-01..03 + VAL val-01..03 with PP-OCRv5_mobile_det).
+ * - English (`en`), Japanese (`ja`), and `auto`: `8px` (unchanged, validated on English DEV/VAL).
+ */
+export function getRapidOcrCropPad(sourceLang?: SourceLanguageOption): number {
+  return sourceLang === 'ko' ? 4 : 8;
+}
+
 function extractCropRgbaForRapidOcr(
   image: HTMLImageElement,
   bbox: BoundingBox,
+  pad = 8,
 ): { sx: number; sy: number; width: number; height: number; rgba: Uint8Array } | null {
   const imgW = image.naturalWidth || image.width;
   const imgH = image.naturalHeight || image.height;
-  // Validated margin (cropPad=8px) — cut letter CER by ~70% on English DEV (01-03) and VAL (04)
-  const pad = 8;
   const sx = Math.max(0, Math.min(imgW - 4, Math.floor(bbox.x - pad)));
   const sy = Math.max(0, Math.min(imgH - 4, Math.floor(bbox.y - pad)));
   const sw = Math.max(4, Math.min(imgW - sx, Math.ceil(bbox.width + pad * 2)));
@@ -324,6 +333,7 @@ function mapCropLineBoxesToPage(
 export async function detectTextLinesForBubblesNative(
   image: HTMLImageElement,
   bubbles: MangaBubble[],
+  sourceLang?: SourceLanguageOption,
 ): Promise<Map<string, BoundingBox[]>> {
   const out = new Map<string, BoundingBox[]>();
   const bridge = typeof window !== 'undefined' ? window.mangaTyperDesktop : undefined;
@@ -331,11 +341,12 @@ export async function detectTextLinesForBubblesNative(
     return out;
   }
 
+  const cropPad = getRapidOcrCropPad(sourceLang);
   const crops: Array<{ id: string; width: number; height: number; rgba: Uint8Array }> = [];
   const offsets = new Map<string, { sx: number; sy: number }>();
 
   for (const b of bubbles) {
-    const extracted = extractCropRgbaForRapidOcr(image, b.bbox);
+    const extracted = extractCropRgbaForRapidOcr(image, b.bbox, cropPad);
     if (!extracted) continue;
     crops.push({
       id: b.id,
@@ -348,7 +359,7 @@ export async function detectTextLinesForBubblesNative(
   if (crops.length === 0) return out;
 
   try {
-    const results = await bridge.runNativeTextLineDetect({ crops });
+    const results = await bridge.runNativeTextLineDetect({ lang: sourceLang, crops });
     for (const r of results) {
       const off = offsets.get(r.id);
       if (!off) continue;
@@ -374,10 +385,11 @@ export async function runNativeRapidOcrForBubbles(
     throw new Error('RapidOCR nativo solo está disponible en el programa de escritorio.');
   }
 
+  const cropPad = getRapidOcrCropPad(sourceLang);
   const crops: Array<{ id: string; width: number; height: number; rgba: Uint8Array }> = [];
   const offsets = new Map<string, { sx: number; sy: number }>();
   for (const b of bubbles) {
-    const extracted = extractCropRgbaForRapidOcr(image, b.bbox);
+    const extracted = extractCropRgbaForRapidOcr(image, b.bbox, cropPad);
     if (!extracted) continue;
     crops.push({
       id: b.id,
@@ -491,10 +503,11 @@ export async function autoDetectAndReadPageNative(
   }
 
   // Run RapidOCR across all detected candidates
+  const cropPad = getRapidOcrCropPad(sourceLang);
   const ocrCrops: Array<{ id: string; width: number; height: number; rgba: Uint8Array }> = [];
   const cropOffsets = new Map<string, { sx: number; sy: number }>();
   for (const c of candidates) {
-    const extracted = extractCropRgbaForRapidOcr(image, c.det.bbox);
+    const extracted = extractCropRgbaForRapidOcr(image, c.det.bbox, cropPad);
     if (extracted) {
       ocrCrops.push({
         id: c.tempId,

@@ -32,7 +32,9 @@ const ROLE_DOT_CLASSES: Record<TextRole, string> = {
   sign: 'bg-emerald-500',
 };
 
-interface LayersPanelProps {
+export type BottomDockTab = 'bubbles' | 'layers';
+
+export interface LayersPanelProps {
   layers: CanvasLayer[];
   activeLayerId: string | null;
   hasInpaintedLayer: boolean;
@@ -53,15 +55,19 @@ interface LayersPanelProps {
   onAddQuickBubble: () => void;
   onRereadUncertainWithGemini?: () => void;
   isRereadingWithGemini?: boolean;
+  activeTab?: BottomDockTab;
+  onChangeTab?: (tab: BottomDockTab) => void;
+  embedded?: boolean;
 }
 
 function LayerKindIcon({ kind }: { kind: CanvasLayer['kind'] }) {
-  if (kind === 'brush') return <Paintbrush className="h-3 w-3 text-emerald-400" />;
-  if (kind === 'free-text') return <Type className="h-3 w-3 text-pink-400" />;
-  if (kind === 'typesetting') return <MessageSquareText className="h-3 w-3 text-indigo-400" />;
-  if (kind === 'inpaint') return <Sparkles className="h-3 w-3 text-amber-400" />;
-  if (kind === 'base') return <ImageIcon className="h-3 w-3 text-zinc-400" />;
-  return <Layers className="h-3 w-3 text-sky-400" />;
+  if (kind === 'brush') return <Paintbrush className="h-3 w-3 shrink-0 text-emerald-400" />;
+  if (kind === 'free-text') return <Type className="h-3 w-3 shrink-0 text-pink-400" />;
+  if (kind === 'typesetting')
+    return <MessageSquareText className="h-3 w-3 shrink-0 text-indigo-400" />;
+  if (kind === 'inpaint') return <Sparkles className="h-3 w-3 shrink-0 text-amber-400" />;
+  if (kind === 'base') return <ImageIcon className="h-3 w-3 shrink-0 text-zinc-400" />;
+  return <Layers className="h-3 w-3 shrink-0 text-sky-400" />;
 }
 
 export function LayersPanel({
@@ -82,9 +88,16 @@ export function LayersPanel({
   onAddQuickBubble,
   onRereadUncertainWithGemini,
   isRereadingWithGemini = false,
+  activeTab,
+  onChangeTab,
+  embedded = false,
 }: LayersPanelProps) {
+  const [internalTab, setInternalTab] = useState<BottomDockTab>('bubbles');
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+
+  const tab = activeTab ?? internalTab;
+  const setTab = onChangeTab ?? setInternalTab;
 
   const activeLayer = layers.find((l) => l.id === activeLayerId) ?? layers[layers.length - 1];
   // Display top-most z-index layer first (Photoshop / Clip Studio convention)
@@ -103,99 +116,289 @@ export function LayersPanel({
     setRenamingId(null);
   };
 
-  return (
-    <aside className="flex w-68 shrink-0 flex-col border-r border-zinc-800 bg-zinc-950/90">
-      {/* Dynamic Graphic-Editor Layers Section */}
-      <div className="flex max-h-[52%] flex-col border-b border-zinc-800 p-3">
-        <div className="mb-2 flex items-center justify-between">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-zinc-400 uppercase">
-            <Layers className="h-3.5 w-3.5" />
-            <span>Capas del Lienzo</span>
+  const body = (
+    <>
+      {/* Sub-tabs (when not embedded in RightDockPanel header) */}
+      {!embedded && (
+        <div className="flex shrink-0 border-b border-zinc-800 px-2 py-1">
+          <button
+            type="button"
+            onClick={() => setTab('bubbles')}
+            className={`flex flex-1 items-center justify-center gap-1.5 rounded-md py-1 text-[11px] font-medium transition ${
+              tab === 'bubbles' ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <MessageSquareText className="h-3 w-3" />
+            <span>Globos ({renderedBubbles.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('layers')}
+            className={`flex flex-1 items-center justify-center gap-1.5 rounded-md py-1 text-[11px] font-medium transition ${
+              tab === 'layers' ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <Layers className="h-3 w-3" />
+            <span>Capas ({layers.length})</span>
+          </button>
+        </div>
+      )}
+
+      {tab === 'bubbles' ? (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          {/* Compact Bubble Actions Strip */}
+          <div className="flex shrink-0 items-center justify-between gap-1.5 border-b border-zinc-800/70 px-2 py-1">
+            {uncertainBubbles.length > 0 && onRereadUncertainWithGemini ? (
+              <button
+                type="button"
+                disabled={isRereadingWithGemini}
+                onClick={onRereadUncertainWithGemini}
+                title="Releer únicamente los globos marcados como dudosos usando Gemini Vision en una sola llamada"
+                className="flex min-w-0 flex-1 items-center justify-center gap-1 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-200 transition hover:bg-amber-500/20 disabled:opacity-50"
+              >
+                {isRereadingWithGemini ? (
+                  <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3 w-3 shrink-0 text-amber-300" />
+                )}
+                <span className="truncate">
+                  {isRereadingWithGemini
+                    ? 'Releyendo dudosos...'
+                    : `Releer ${uncertainBubbles.length} dudoso${uncertainBubbles.length === 1 ? '' : 's'}`}
+                </span>
+              </button>
+            ) : (
+              <span className="text-[10px] text-zinc-500">
+                {renderedBubbles.length === 0
+                  ? 'Sin globos en esta página'
+                  : `${renderedBubbles.length} globo${renderedBubbles.length === 1 ? '' : 's'} en página`}
+              </span>
+            )}
+
+            <button
+              type="button"
+              onClick={onAddQuickBubble}
+              title="Añadir globo en el centro"
+              className="flex shrink-0 items-center gap-1 rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 text-[10px] font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-white"
+            >
+              <Plus className="h-3 w-3" />
+              <span>Añadir</span>
+            </button>
           </div>
-          <span className="font-mono text-[10px] text-zinc-500">{layers.length}</span>
-        </div>
 
-        {/* Add Custom Layers Buttons */}
-        <div className="mb-2 grid grid-cols-2 gap-1.5">
-          <button
-            type="button"
-            onClick={() => onAddLayer('brush')}
-            title="Añadir nueva capa de Pincel / Redraw"
-            className="flex items-center justify-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-1 text-[10px] font-medium text-emerald-300 transition hover:bg-emerald-500/20"
-          >
-            <Plus className="h-3 w-3" />
-            <span>Pincel / Redraw</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onAddLayer('free-text')}
-            title="Añadir nueva capa de Texto Libre / SFX"
-            className="flex items-center justify-center gap-1 rounded border border-pink-500/40 bg-pink-500/10 px-1.5 py-1 text-[10px] font-medium text-pink-300 transition hover:bg-pink-500/20"
-          >
-            <Plus className="h-3 w-3" />
-            <span>Texto / SFX</span>
-          </button>
-        </div>
+          {/* Compact Scrollable Bubbles List */}
+          <div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
+            {renderedBubbles.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-zinc-800 p-3 text-center text-[11px] text-zinc-500">
+                Pulsa <strong className="text-zinc-300">Todo en esta página</strong> o usa{' '}
+                <strong className="text-zinc-300">Nuevo Globo (N)</strong> para encerrar texto.
+              </div>
+            ) : (
+              renderedBubbles.map((item, idx) => {
+                const bubble: MangaBubble = item.bubble;
+                const isSelected = bubble.id === selectedBubbleId;
+                const isUncertain = bubble.ocrStatus === 'uncertain';
+                const preview =
+                  bubble.translatedText.trim() || bubble.sourceText.trim() || '(Vacío)';
+                const rowTitle = [
+                  `#${idx + 1} · ${item.style.label}`,
+                  `${item.layout.lines.length} lín. · ${bubble.shape} · ${item.layout.fontSize}px`,
+                  isUncertain
+                    ? bubble.ocrUncertainReason ||
+                      (bubble.role === 'sfx' ? 'SFX sin aprobar' : 'OCR dudoso')
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(' — ');
 
-        {/* Active Layer Opacity Slider */}
-        {activeLayer && (
-          <div className="mb-2 rounded-md border border-zinc-800/90 bg-zinc-900/60 px-2 py-1.5">
-            <div className="flex items-center justify-between text-[10px] text-zinc-400">
-              <span className="truncate">
-                Opacidad: <strong className="text-zinc-200">{activeLayer.name}</strong>
-              </span>
-              <span className="font-mono text-zinc-200">
-                {Math.round(activeLayer.opacity * 100)}%
-              </span>
+                return (
+                  <div
+                    key={bubble.id}
+                    onClick={() => onSelectBubble(bubble.id)}
+                    title={rowTitle}
+                    className={`group cursor-pointer rounded-md border px-2 py-1 transition ${
+                      isSelected
+                        ? 'border-indigo-500/80 bg-indigo-950/40'
+                        : isUncertain
+                          ? 'border-amber-500/45 bg-amber-950/15 hover:border-amber-400/70'
+                          : 'border-zinc-800/80 bg-zinc-900/50 hover:border-zinc-700 hover:bg-zinc-900'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span
+                          className={`h-2 w-2 shrink-0 rounded-full ${ROLE_DOT_CLASSES[bubble.role]}`}
+                        />
+                        <span className="shrink-0 font-mono text-[10px] font-semibold text-zinc-200">
+                          #{idx + 1}
+                        </span>
+                        <span className="truncate text-[10px] text-zinc-400">
+                          {item.style.label}
+                        </span>
+                        {isUncertain && (
+                          <span
+                            title={
+                              bubble.ocrUncertainReason ||
+                              (bubble.role === 'sfx' ? 'SFX sin aprobar' : 'OCR dudoso')
+                            }
+                            className="shrink-0 rounded bg-amber-500/20 px-1 text-[9px] font-medium text-amber-300"
+                          >
+                            {bubble.role === 'sfx' ? 'SFX?' : 'OCR?'}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1">
+                        <span
+                          className={`rounded px-1 font-mono text-[9px] ${
+                            item.layout.overflow
+                              ? 'bg-rose-500/20 text-rose-300'
+                              : 'bg-zinc-800 text-zinc-400'
+                          }`}
+                        >
+                          {item.layout.fontSize}px
+                        </span>
+                        {item.layout.overflow && (
+                          <AlertTriangle
+                            className="h-3 w-3 text-rose-400"
+                            aria-label="Desbordamiento"
+                          />
+                        )}
+                        <div className="flex items-center gap-0.5 opacity-75 transition group-hover:opacity-100">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onToggleBubbleVisible(bubble.id);
+                            }}
+                            title={bubble.visible === false ? 'Mostrar' : 'Ocultar'}
+                            className="rounded p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                          >
+                            {bubble.visible === false ? (
+                              <EyeOff className="h-3 w-3 text-zinc-600" />
+                            ) : (
+                              <Eye className="h-3 w-3" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onToggleBubbleLocked(bubble.id);
+                            }}
+                            title={bubble.locked ? 'Desbloquear' : 'Bloquear posición'}
+                            className="rounded p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                          >
+                            {bubble.locked ? (
+                              <Lock className="h-3 w-3 text-amber-400" />
+                            ) : (
+                              <Unlock className="h-3 w-3 opacity-55" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeleteBubble(bubble.id);
+                            }}
+                            title="Eliminar globo"
+                            className="rounded p-0.5 text-zinc-400 hover:bg-rose-950 hover:text-rose-400"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <p className="mt-0.5 truncate text-[11px] leading-tight text-zinc-300/90">
+                      {preview}
+                    </p>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          {/* Compact Layer Actions + Active Opacity */}
+          <div className="shrink-0 space-y-1.5 border-b border-zinc-800/70 px-2 py-1.5">
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => onAddLayer('brush')}
+                title="Añadir nueva capa de Pincel / Redraw"
+                className="flex items-center justify-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300 transition hover:bg-emerald-500/20"
+              >
+                <Plus className="h-3 w-3" />
+                <span>Pincel / Redraw</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onAddLayer('free-text')}
+                title="Añadir nueva capa de Texto Libre / SFX"
+                className="flex items-center justify-center gap-1 rounded border border-pink-500/40 bg-pink-500/10 px-1.5 py-0.5 text-[10px] font-medium text-pink-300 transition hover:bg-pink-500/20"
+              >
+                <Plus className="h-3 w-3" />
+                <span>Texto / SFX</span>
+              </button>
             </div>
-            <input
-              type="range"
-              min={0}
-              max={100}
-              value={Math.round(activeLayer.opacity * 100)}
-              onChange={(e) =>
-                onUpdateLayer(activeLayer.id, { opacity: Number(e.target.value) / 100 })
-              }
-              className="mt-1 w-full accent-indigo-500"
-            />
+
+            {activeLayer && (
+              <div
+                title={`Opacidad de ${activeLayer.name}`}
+                className="flex items-center gap-2 rounded border border-zinc-800/80 bg-zinc-900/60 px-2 py-1"
+              >
+                <span className="shrink-0 text-[10px] text-zinc-400">Opacidad</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(activeLayer.opacity * 100)}
+                  onChange={(e) =>
+                    onUpdateLayer(activeLayer.id, { opacity: Number(e.target.value) / 100 })
+                  }
+                  className="min-w-0 flex-1 accent-indigo-500"
+                />
+                <span className="w-8 shrink-0 text-right font-mono text-[10px] text-zinc-200">
+                  {Math.round(activeLayer.opacity * 100)}%
+                </span>
+              </div>
+            )}
           </div>
-        )}
 
-        {/* Layer Stack List (top-most first) */}
-        <div className="flex-1 space-y-1 overflow-y-auto pr-0.5">
-          {displayLayers.map((layer, revIdx) => {
-            const isSelected = layer.id === activeLayerId;
-            const isTop = revIdx === 0;
-            const isBottom = revIdx === displayLayers.length - 1;
+          {/* Compact Scrollable Layer Stack (top-most first) */}
+          <div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
+            {displayLayers.map((layer, revIdx) => {
+              const isSelected = layer.id === activeLayerId;
+              const isTop = revIdx === 0;
+              const isBottom = revIdx === displayLayers.length - 1;
 
-            const subtitle =
-              layer.kind === 'brush'
-                ? `${layer.strokes?.length ?? 0} trazos · ${Math.round(layer.opacity * 100)}%`
-                : layer.kind === 'inpaint'
-                  ? hasInpaintedLayer
-                    ? `Limpia · ${Math.round(layer.opacity * 100)}%`
-                    : 'Sin inpaint aún'
-                  : layer.kind === 'free-text'
-                    ? `Capa SFX/Texto · ${Math.round(layer.opacity * 100)}%`
+              const shortMeta =
+                layer.kind === 'brush'
+                  ? `${layer.strokes?.length ?? 0} tr.`
+                  : layer.kind === 'inpaint'
+                    ? hasInpaintedLayer
+                      ? 'Limpia'
+                      : 'Vacía'
                     : `${Math.round(layer.opacity * 100)}%`;
 
-            return (
-              <div
-                key={layer.id}
-                onClick={() => onSelectLayer(layer.id)}
-                onDoubleClick={() => startRename(layer)}
-                title="Doble clic para renombrar capa"
-                className={`group flex cursor-pointer items-center justify-between gap-1 rounded-md border px-2 py-1.5 transition ${
-                  isSelected
-                    ? 'border-indigo-500/80 bg-indigo-950/35 text-zinc-100'
-                    : layer.visible
-                      ? 'border-zinc-800/80 bg-zinc-900/60 text-zinc-200 hover:border-zinc-700'
-                      : 'border-transparent bg-zinc-900/20 text-zinc-500'
-                }`}
-              >
-                <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                  <LayerKindIcon kind={layer.kind} />
-                  <div className="min-w-0 flex-1">
+              return (
+                <div
+                  key={layer.id}
+                  onClick={() => onSelectLayer(layer.id)}
+                  onDoubleClick={() => startRename(layer)}
+                  title={`${layer.name} (${Math.round(layer.opacity * 100)}%) · Doble clic para renombrar`}
+                  className={`group flex cursor-pointer items-center justify-between gap-1 rounded-md border px-2 py-1 transition ${
+                    isSelected
+                      ? 'border-indigo-500/80 bg-indigo-950/35 text-zinc-100'
+                      : layer.visible
+                        ? 'border-zinc-800/80 bg-zinc-900/60 text-zinc-200 hover:border-zinc-700'
+                        : 'border-transparent bg-zinc-900/20 text-zinc-500'
+                  }`}
+                >
+                  <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                    <LayerKindIcon kind={layer.kind} />
                     {renamingId === layer.id ? (
                       <input
                         autoFocus
@@ -208,254 +411,100 @@ export function LayersPanel({
                           if (e.key === 'Enter') commitRename();
                           if (e.key === 'Escape') setRenamingId(null);
                         }}
-                        className="w-full rounded border border-indigo-500 bg-zinc-950 px-1 py-0.5 text-[11px] text-white outline-none"
+                        className="min-w-0 flex-1 rounded border border-indigo-500 bg-zinc-950 px-1 py-0.5 text-[11px] text-white outline-none"
                       />
                     ) : (
-                      <div className="truncate text-[11px] font-medium">{layer.name}</div>
+                      <span className="truncate text-[11px] font-medium">{layer.name}</span>
                     )}
-                    <div className="truncate text-[9px] text-zinc-500">{subtitle}</div>
+                    <span className="shrink-0 font-mono text-[9px] text-zinc-500">{shortMeta}</span>
                   </div>
-                </div>
 
-                {/* Reorder / Lock / Visibility / Delete controls */}
-                <div className="flex shrink-0 items-center gap-0.5">
-                  <button
-                    type="button"
-                    disabled={isTop}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onMoveLayer(layer.id, 'up');
-                    }}
-                    title="Subir capa"
-                    className="rounded p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-25"
-                  >
-                    <ArrowUp className="h-3 w-3" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isBottom}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onMoveLayer(layer.id, 'down');
-                    }}
-                    title="Bajar capa"
-                    className="rounded p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-25"
-                  >
-                    <ArrowDown className="h-3 w-3" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onUpdateLayer(layer.id, { locked: !layer.locked });
-                    }}
-                    title={layer.locked ? 'Desbloquear capa' : 'Bloquear capa'}
-                    className="rounded p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-                  >
-                    {layer.locked ? (
-                      <Lock className="h-3 w-3 text-amber-400" />
-                    ) : (
-                      <Unlock className="h-3 w-3 opacity-55" />
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onUpdateLayer(layer.id, { visible: !layer.visible });
-                    }}
-                    title={layer.visible ? 'Ocultar capa' : 'Mostrar capa'}
-                    className="rounded p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-                  >
-                    {layer.visible ? (
-                      <Eye className="h-3 w-3 text-indigo-400" />
-                    ) : (
-                      <EyeOff className="h-3 w-3 text-zinc-600" />
-                    )}
-                  </button>
-                  {!layer.builtIn && (
+                  {/* Reorder / Lock / Visibility / Delete controls */}
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <button
+                      type="button"
+                      disabled={isTop}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onMoveLayer(layer.id, 'up');
+                      }}
+                      title="Subir capa"
+                      className="rounded p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-25"
+                    >
+                      <ArrowUp className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBottom}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onMoveLayer(layer.id, 'down');
+                      }}
+                      title="Bajar capa"
+                      className="rounded p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-25"
+                    >
+                      <ArrowDown className="h-3 w-3" />
+                    </button>
                     <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        onDeleteLayer(layer.id);
+                        onUpdateLayer(layer.id, { locked: !layer.locked });
                       }}
-                      title="Eliminar capa personalizada"
-                      className="rounded p-0.5 text-zinc-500 hover:bg-rose-950 hover:text-rose-400"
+                      title={layer.locked ? 'Desbloquear capa' : 'Bloquear capa'}
+                      className="rounded p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
                     >
-                      <Trash2 className="h-3 w-3" />
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Bubbles list */}
-      <div className="flex min-h-0 flex-1 flex-col p-3">
-        <div className="mb-2 flex items-center justify-between">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-zinc-400 uppercase">
-            <MessageSquareText className="h-3.5 w-3.5" />
-            <span>Globos ({renderedBubbles.length})</span>
-          </div>
-          <button
-            type="button"
-            onClick={onAddQuickBubble}
-            title="Añadir globo en el centro"
-            className="flex items-center gap-1 rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 text-[11px] text-zinc-300 transition hover:border-zinc-700 hover:text-white"
-          >
-            <Plus className="h-3 w-3" />
-            <span>Añadir</span>
-          </button>
-        </div>
-
-        {uncertainBubbles.length > 0 && onRereadUncertainWithGemini && (
-          <button
-            type="button"
-            disabled={isRereadingWithGemini}
-            onClick={onRereadUncertainWithGemini}
-            title="Releer únicamente los globos marcados como dudosos usando Gemini Vision en una sola llamada"
-            className="mb-2 flex w-full items-center justify-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-[11px] font-medium text-amber-200 transition hover:bg-amber-500/20 disabled:opacity-50"
-          >
-            {isRereadingWithGemini ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Sparkles className="h-3.5 w-3.5 text-amber-300" />
-            )}
-            <span>
-              {isRereadingWithGemini
-                ? 'Releyendo dudosos con Gemini...'
-                : `Releer ${uncertainBubbles.length} dudoso${uncertainBubbles.length === 1 ? '' : 's'} con Gemini`}
-            </span>
-          </button>
-        )}
-
-        <div className="flex-1 space-y-1.5 overflow-y-auto pr-0.5">
-          {renderedBubbles.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-zinc-800 p-4 text-center text-xs text-zinc-500">
-              Pulsa <strong className="text-zinc-300">Pipeline IA</strong> o usa{' '}
-              <strong className="text-zinc-300">Nuevo Globo (N)</strong> para encerrar y maquetar
-              texto.
-            </div>
-          ) : (
-            renderedBubbles.map((item, idx) => {
-              const bubble: MangaBubble = item.bubble;
-              const isSelected = bubble.id === selectedBubbleId;
-              const isUncertain = bubble.ocrStatus === 'uncertain';
-              const preview = bubble.translatedText.trim() || bubble.sourceText.trim() || '(Vacío)';
-
-              return (
-                <div
-                  key={bubble.id}
-                  onClick={() => onSelectBubble(bubble.id)}
-                  className={`group cursor-pointer rounded-md border p-2 transition ${
-                    isSelected
-                      ? 'border-indigo-500/80 bg-indigo-950/35'
-                      : isUncertain
-                        ? 'border-amber-500/45 bg-amber-950/15 hover:border-amber-400/70'
-                        : 'border-zinc-800/80 bg-zinc-900/50 hover:border-zinc-700 hover:bg-zinc-900'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <div className="flex items-center gap-1.5">
-                      <span
-                        className={`h-2 w-2 rounded-full ${ROLE_DOT_CLASSES[bubble.role]}`}
-                      />
-                      <span className="text-[11px] font-semibold text-zinc-200">
-                        #{idx + 1} · {item.style.label}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <span
-                        className={`rounded px-1 py-0.5 font-mono text-[10px] ${
-                          item.layout.overflow
-                            ? 'bg-rose-500/20 text-rose-300'
-                            : 'bg-zinc-800 text-zinc-400'
-                        }`}
-                      >
-                        {item.layout.fontSize}px
-                      </span>
-                      {item.layout.overflow && (
-                        <AlertTriangle
-                          className="h-3 w-3 text-rose-400"
-                          aria-label="Desbordamiento"
-                        />
+                      {layer.locked ? (
+                        <Lock className="h-3 w-3 text-amber-400" />
+                      ) : (
+                        <Unlock className="h-3 w-3 opacity-55" />
                       )}
-                    </div>
-                  </div>
-
-                  <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-zinc-400">
-                    {preview}
-                  </p>
-
-                  {isUncertain && (
-                    <div
-                      title={bubble.ocrUncertainReason || 'Lectura OCR dudosa'}
-                      className="mt-1 flex items-center gap-1 rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300"
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onUpdateLayer(layer.id, { visible: !layer.visible });
+                      }}
+                      title={layer.visible ? 'Ocultar capa' : 'Mostrar capa'}
+                      className="rounded p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
                     >
-                      <AlertTriangle className="h-3 w-3 shrink-0 text-amber-400" />
-                      <span className="truncate">
-                        {bubble.role === 'sfx' ? 'SFX sin aprobar' : 'OCR dudoso'}
-                      </span>
-                    </div>
-                  )}
-
-                  <div className="mt-1.5 flex items-center justify-between border-t border-zinc-800/60 pt-1">
-                    <span className="text-[10px] text-zinc-500">
-                      {item.layout.lines.length} lín. · {bubble.shape}
-                    </span>
-                    <div className="flex items-center gap-1 opacity-70 transition group-hover:opacity-100">
+                      {layer.visible ? (
+                        <Eye className="h-3 w-3 text-indigo-400" />
+                      ) : (
+                        <EyeOff className="h-3 w-3 text-zinc-600" />
+                      )}
+                    </button>
+                    {!layer.builtIn && (
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          onToggleBubbleVisible(bubble.id);
+                          onDeleteLayer(layer.id);
                         }}
-                        title={bubble.visible === false ? 'Mostrar' : 'Ocultar'}
-                        className="rounded p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-                      >
-                        {bubble.visible === false ? (
-                          <EyeOff className="h-3 w-3" />
-                        ) : (
-                          <Eye className="h-3 w-3" />
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onToggleBubbleLocked(bubble.id);
-                        }}
-                        title={bubble.locked ? 'Desbloquear' : 'Bloquear posición'}
-                        className="rounded p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-                      >
-                        {bubble.locked ? (
-                          <Lock className="h-3 w-3 text-amber-400" />
-                        ) : (
-                          <Unlock className="h-3 w-3" />
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onDeleteBubble(bubble.id);
-                        }}
-                        title="Eliminar globo"
-                        className="rounded p-0.5 text-zinc-400 hover:bg-rose-950 hover:text-rose-400"
+                        title="Eliminar capa personalizada"
+                        className="rounded p-0.5 text-zinc-500 hover:bg-rose-950 hover:text-rose-400"
                       >
                         <Trash2 className="h-3 w-3" />
                       </button>
-                    </div>
+                    )}
                   </div>
                 </div>
               );
-            })
-          )}
+            })}
+          </div>
         </div>
-      </div>
+      )}
+    </>
+  );
+
+  if (embedded) {
+    return <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{body}</div>;
+  }
+
+  return (
+    <aside className="flex w-72 shrink-0 flex-col border-l border-zinc-800 bg-zinc-950/90">
+      {body}
     </aside>
   );
 }

@@ -44,10 +44,13 @@ export interface RenderDriverCallbacks {
   onCreateBubbleBox?: (box: BoundingBox) => void;
   onAddBrushStroke?: (stroke: BrushStroke, layerId: string) => void;
   onBrushBlockedByLock?: (layerName: string) => void;
+  onPickColor?: (hex: string) => void;
+  onCloneSourceChange?: (point: { x: number; y: number } | null) => void;
+  onCloneSourceMissing?: () => void;
   onViewportChange?: (viewport: ViewportState) => void;
 }
 
-export type CanvasToolMode = 'select' | 'draw-bubble' | 'brush' | 'pan';
+export type CanvasToolMode = 'select' | 'draw-bubble' | 'brush' | 'clone' | 'eyedropper' | 'pan';
 
 /**
  * Abstract Rendering Driver Contract (Adapter Pattern).
@@ -84,11 +87,14 @@ export interface IRenderDriver {
   setToolMode(mode: CanvasToolMode): void;
   /** Enables quick pan override (e.g. while holding Space) without changing the active tool */
   setTemporaryPan?(active: boolean): void;
+  /** Tracks Alt key hold for temporary Brush Eyedropper / Clone source crosshair feedback */
+  setAltKeyHeld?(active: boolean): void;
   setLayerVisibility(visibility: LayerVisibility): void;
 
   setViewport(viewport: Partial<ViewportState>): void;
   getViewport(): ViewportState;
   fitToContainer(): void;
+  fitToWidth?(): void;
 
   /** Export the composed canvas to a data URL or serialized representation */
   exportImage(options?: ExportOptions): Promise<string>;

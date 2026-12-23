@@ -142,7 +142,7 @@ export function buildScriptWithCoordinatesJson(
           y: Math.round(bubble.bbox.y),
           width: Math.round(bubble.bbox.width),
           height: Math.round(bubble.bbox.height),
-          rotation: bubble.bbox.rotation ?? 0,
+          rotation: Math.round(bubble.bbox.rotation ?? 0),
         },
         fontScale: bubble.fontScale,
         sourceText: bubble.sourceText || '',
@@ -176,8 +176,9 @@ export function buildTranslationScriptText(
         const orig = (bubble.sourceText || '').replace(/\r\n/g, '\n').trim() || '(vacío)';
         const trad = (bubble.translatedText || '').replace(/\r\n/g, '\n').trim();
         const b = bubble.bbox;
+        const rot = Math.round(b.rotation ?? 0);
         lines.push(
-          `#${bIdx + 1} [${roleLabel}] @(${Math.round(b.x)},${Math.round(b.y)},${Math.round(b.width)}x${Math.round(b.height)})`,
+          `#${bIdx + 1} [${roleLabel}] @(${Math.round(b.x)},${Math.round(b.y)},${Math.round(b.width)}x${Math.round(b.height)},rot=${rot},shape=${bubble.shape})`,
         );
         lines.push(`Original: ${orig}`);
         lines.push(`Traducción: ${trad}`);
@@ -423,6 +424,7 @@ export function parseImportedScript(
   let currentFileName: string | undefined;
   let currentBubble: number | null = null;
   let currentRole: TextRole | undefined;
+  let currentShape: BubbleShape | undefined;
   let currentBbox: BoundingBox | undefined;
   let currentSourceText: string | undefined;
   let collectingTranslation = false;
@@ -435,6 +437,7 @@ export function parseImportedScript(
         fileName: currentFileName,
         bubbleNumber: currentBubble,
         role: currentRole,
+        shape: currentShape,
         bbox: currentBbox,
         sourceText: currentSourceText,
         translatedText: translationBuffer.join('\n').trim(),
@@ -442,6 +445,7 @@ export function parseImportedScript(
     }
     currentBubble = null;
     currentRole = undefined;
+    currentShape = undefined;
     currentBbox = undefined;
     currentSourceText = undefined;
     collectingTranslation = false;
@@ -460,19 +464,20 @@ export function parseImportedScript(
     }
 
     const bubbleMatch = line.match(
-      /^#(\d+)\s*(?:\[([^\]]+)\])?(?:\s*@\((\d+),(\d+),(\d+)x(\d+)\))?/,
+      /^#(\d+)\s*(?:\[([^\]]+)\])?(?:\s*@\(\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(\d+)x(\d+)(?:\s*,\s*rot=(-?\d+(?:\.\d+)?))?(?:\s*,\s*shape=([a-z]+))?\s*\))?/i,
     );
     if (bubbleMatch) {
       flushBubble();
       currentBubble = Number.parseInt(bubbleMatch[1], 10);
       currentRole = resolveRoleFromLabel(bubbleMatch[2], profile);
+      currentShape = parseValidShape(bubbleMatch[8]);
       if (bubbleMatch[3] && bubbleMatch[4] && bubbleMatch[5] && bubbleMatch[6]) {
         currentBbox = {
           x: Number(bubbleMatch[3]),
           y: Number(bubbleMatch[4]),
           width: Number(bubbleMatch[5]),
           height: Number(bubbleMatch[6]),
-          rotation: 0,
+          rotation: bubbleMatch[7] !== undefined ? Number(bubbleMatch[7]) : 0,
         };
       }
       continue;
@@ -588,6 +593,28 @@ export function applyImportedScriptToPages(
       }
       if (entry.role) {
         existing.role = entry.role;
+      }
+      if (entry.shape) {
+        existing.shape = entry.shape;
+      }
+      if (entry.bbox) {
+        const scaled = scaleBboxToPage(
+          entry.bbox,
+          entry.imageWidth,
+          entry.imageHeight,
+          page.width ?? 0,
+          page.height ?? 0,
+        );
+        const nextRotation = scaled.rotation ?? 0;
+        existing.bbox = {
+          x: scaled.x,
+          y: scaled.y,
+          width: scaled.width,
+          height: scaled.height,
+          ...(nextRotation !== 0 || existing.bbox.rotation !== undefined
+            ? { rotation: nextRotation }
+            : {}),
+        };
       }
       if (entry.fontScale !== undefined) {
         existing.fontScale = entry.fontScale;

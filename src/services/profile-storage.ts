@@ -5,14 +5,13 @@ import {
 } from '../core/types/project-profile';
 import { PROJECT_PRESETS } from '../data/presets';
 import { fontResolver } from './font-resolver';
+import { openStudioDb, STUDIO_STORES } from './studio-db';
 
 const PROFILES_STORAGE_KEY = 'manga-typer.profiles.v1';
 const ACTIVE_PROFILE_STORAGE_KEY = 'manga-typer.active-profile-id.v1';
 
-const IDB_NAME = 'manga-typer-studio-db';
-const IDB_VERSION = 2;
-const PROFILES_STORE = 'profiles';
-const CUSTOM_FONTS_STORE = 'custom-fonts';
+const PROFILES_STORE = STUDIO_STORES.profiles;
+const CUSTOM_FONTS_STORE = STUDIO_STORES.customFonts;
 
 export interface StoredCustomFont {
   id: string;
@@ -20,26 +19,6 @@ export interface StoredCustomFont {
   fileName: string;
   dataUrl: string;
   addedAt: string;
-}
-
-function openStudioDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    if (typeof window === 'undefined' || !window.indexedDB) {
-      reject(new Error('IndexedDB no disponible'));
-      return;
-    }
-    const req = window.indexedDB.open(IDB_NAME, IDB_VERSION);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains('sessions')) db.createObjectStore('sessions');
-      if (!db.objectStoreNames.contains(PROFILES_STORE)) db.createObjectStore(PROFILES_STORE);
-      if (!db.objectStoreNames.contains(CUSTOM_FONTS_STORE)) {
-        db.createObjectStore(CUSTOM_FONTS_STORE);
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
 }
 
 export function loadPersistedProfiles(): ProjectProfile[] {

@@ -16,14 +16,111 @@ import {
   resolveTargetBrushLayer,
   type CanvasLayer,
 } from '../core/types/layers';
+import { computeFitToWidthViewport } from '../core/engine/workspace-guards';
 import type {
   BoundingBox,
   BrushConfig,
   BrushMode,
   BrushStroke,
+  CloneStrokePatch,
   TextGradientFill,
   TextRole,
 } from '../core/types/project-profile';
+
+function rgbToHex(r: number, g: number, b: number): string {
+  const toHex = (n: number) =>
+    Math.max(0, Math.min(255, Math.round(n)))
+      .toString(16)
+      .padStart(2, '0');
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+function drawStrokePolyline(
+  ctx: CanvasRenderingContext2D,
+  points: number[],
+  size: number,
+): void {
+  if (points.length < 2) return;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = size;
+  ctx.beginPath();
+  ctx.moveTo(points[0], points[1]);
+  if (points.length === 2) {
+    ctx.lineTo(points[0] + 0.1, points[1] + 0.1);
+  } else {
+    for (let i = 2; i < points.length; i += 2) {
+      ctx.lineTo(points[i], points[i + 1]);
+    }
+  }
+  ctx.stroke();
+}
+
+function computeStrokePatchBounds(
+  points: number[],
+  size: number,
+  imageWidth: number,
+  imageHeight: number,
+): { x: number; y: number; width: number; height: number } | null {
+  if (points.length < 2) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < points.length; i += 2) {
+    const px = points[i];
+    const py = points[i + 1];
+    if (px < minX) minX = px;
+    if (py < minY) minY = py;
+    if (px > maxX) maxX = px;
+    if (py > maxY) maxY = py;
+  }
+  const pad = Math.ceil(size / 2) + 2;
+  const x1 = Math.max(0, Math.floor(minX - pad));
+  const y1 = Math.max(0, Math.floor(minY - pad));
+  const x2 = Math.min(imageWidth, Math.ceil(maxX + pad));
+  const y2 = Math.min(imageHeight, Math.ceil(maxY + pad));
+  const width = x2 - x1;
+  const height = y2 - y1;
+  if (width <= 0 || height <= 0) return null;
+  return { x: x1, y: y1, width, height };
+}
+
+function renderClonePatchCanvas(
+  sourceCanvas: HTMLCanvasElement,
+  points: number[],
+  size: number,
+  offset: { x: number; y: number },
+  bounds: { x: number; y: number; width: number; height: number },
+): HTMLCanvasElement {
+  const patchCanvas = document.createElement('canvas');
+  patchCanvas.width = bounds.width;
+  patchCanvas.height = bounds.height;
+  const ctx = patchCanvas.getContext('2d');
+  if (!ctx) return patchCanvas;
+
+  ctx.save();
+  ctx.translate(-bounds.x, -bounds.y);
+  ctx.strokeStyle = '#000000';
+  drawStrokePolyline(ctx, points, size);
+  ctx.restore();
+
+  ctx.globalCompositeOperation = 'source-in';
+  ctx.drawImage(sourceCanvas, -(bounds.x + offset.x), -(bounds.y + offset.y));
+  return patchCanvas;
+}
+
+function encodeCompactPatchDataUrl(canvas: HTMLCanvasElement): string {
+  try {
+    const webp = canvas.toDataURL('image/webp', 0.9);
+    if (webp.startsWith('data:image/webp')) {
+      return webp;
+    }
+  } catch {
+    // Fallback to PNG below
+  }
+  return canvas.toDataURL('image/png');
+}
 
 const ROLE_COLORS: Record<TextRole, string> = {
   dialogue: '#6366f1',
@@ -120,6 +217,7 @@ export class KonvaRenderDriver implements IRenderDriver {
   private konvaLayers = new Map<string, Konva.Layer>();
   private transformer: Konva.Transformer | null = null;
   private brushCursorRing: Konva.Circle | null = null;
+  private cloneSourceMarker: Konva.Group | null = null;
 
   private layers: CanvasLayer[] = createDefaultLayers();
   private activeLayerId: string | null = BUILTIN_LAYER_IDS.defaultBrush;
@@ -138,8 +236,11 @@ export class KonvaRenderDriver implements IRenderDriver {
     size: 24,
     opacity: 1,
     screentoneSpacing: 8,
+    customColor: '#ffffff',
   };
   private screentoneTile: HTMLCanvasElement | null = null;
+  private clonePatchImageCache = new Map<string, HTMLImageElement | HTMLCanvasElement>();
+  private pendingPatchLoads = new Map<string, Promise<void>>();
 
   private bubbleOverlayGroups = new Map<string, Konva.Group>();
   private activeInteractingId: string | null = null;
@@ -147,14 +248,19 @@ export class KonvaRenderDriver implements IRenderDriver {
   private draftRect: Konva.Rect | null = null;
   private drawStartPoint: { x: number; y: number } | null = null;
 
-  // Live freehand brush drawing state
+  // Live freehand brush / clone drawing state
   private isPaintingBrush = false;
+  private isCloningBrush = false;
   private paintingLayerId: string | null = null;
   private activeStrokePoints: number[] = [];
   private activeStrokeNode: Konva.Shape | null = null;
+  private cloneSourcePoint: { x: number; y: number } | null = null;
+  private activeCloneOffset: { x: number; y: number } | null = null;
+  private activeCloneSourceCanvas: HTMLCanvasElement | null = null;
 
-  // Quick temporary pan state (Space + drag or Middle Mouse Button drag)
+  // Quick temporary pan state (Space + drag or Middle Mouse Button drag) & Alt modifier state
   private isSpacePanHeld = false;
+  private isAltHeld = false;
   private isTempPanning = false;
   private panLastClientPos: { x: number; y: number } | null = null;
   private containerEl: HTMLDivElement | null = null;
@@ -195,11 +301,15 @@ export class KonvaRenderDriver implements IRenderDriver {
       container.style.cursor = 'grabbing';
     } else if (this.isSpacePanHeld || this.toolMode === 'pan') {
       container.style.cursor = 'grab';
-    } else if (this.toolMode === 'draw-bubble') {
+    } else if (this.toolMode === 'draw-bubble' || this.toolMode === 'eyedropper') {
       container.style.cursor = 'crosshair';
-    } else if (this.toolMode === 'brush') {
-      const target = resolveTargetBrushLayer(this.layers, this.activeLayerId);
-      container.style.cursor = !target || target.locked ? 'not-allowed' : 'none';
+    } else if (this.toolMode === 'brush' || this.toolMode === 'clone') {
+      if (this.isAltHeld) {
+        container.style.cursor = 'crosshair';
+      } else {
+        const target = resolveTargetBrushLayer(this.layers, this.activeLayerId);
+        container.style.cursor = !target || target.locked ? 'not-allowed' : 'none';
+      }
     } else {
       container.style.cursor = 'default';
     }
@@ -262,6 +372,32 @@ export class KonvaRenderDriver implements IRenderDriver {
       visible: false,
     });
 
+    this.cloneSourceMarker = new Konva.Group({
+      x: -999,
+      y: -999,
+      listening: false,
+      visible: false,
+    });
+    this.cloneSourceMarker.add(
+      new Konva.Circle({
+        x: 0,
+        y: 0,
+        radius: 8,
+        stroke: '#06b6d4',
+        strokeWidth: 1.5,
+      }),
+      new Konva.Line({
+        points: [-12, 0, 12, 0],
+        stroke: '#06b6d4',
+        strokeWidth: 1.2,
+      }),
+      new Konva.Line({
+        points: [0, -12, 0, 12],
+        stroke: '#06b6d4',
+        strokeWidth: 1.2,
+      }),
+    );
+
     this.syncKonvaLayers();
     this.bindStageEvents();
   }
@@ -307,10 +443,154 @@ export class KonvaRenderDriver implements IRenderDriver {
       if (this.brushCursorRing && this.brushCursorRing.getLayer() !== guidesLayer) {
         guidesLayer.add(this.brushCursorRing);
       }
+      if (this.cloneSourceMarker && this.cloneSourceMarker.getLayer() !== guidesLayer) {
+        guidesLayer.add(this.cloneSourceMarker);
+      }
     }
 
     this.redrawAllBrushLayers();
     this.stage.batchDraw();
+  }
+
+  private ensureClonePatchLoaded(
+    dataUrl: string,
+  ): HTMLImageElement | HTMLCanvasElement | null {
+    const cached = this.clonePatchImageCache.get(dataUrl);
+    if (cached) return cached;
+
+    if (!this.pendingPatchLoads.has(dataUrl) && typeof Image !== 'undefined') {
+      const promise = new Promise<void>((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+          this.clonePatchImageCache.set(dataUrl, img);
+          this.pendingPatchLoads.delete(dataUrl);
+          this.redrawAllBrushLayers();
+          resolve();
+        };
+        img.onerror = () => {
+          this.pendingPatchLoads.delete(dataUrl);
+          resolve();
+        };
+        img.src = dataUrl;
+      });
+      this.pendingPatchLoads.set(dataUrl, promise);
+    }
+    return null;
+  }
+
+  private async waitForBrushAssets(): Promise<void> {
+    for (const spec of this.layers) {
+      if (spec.kind !== 'brush') continue;
+      for (const stroke of spec.strokes ?? []) {
+        if (stroke.mode === 'clone' && stroke.clonePatch?.dataUrl) {
+          this.ensureClonePatchLoaded(stroke.clonePatch.dataUrl);
+        }
+      }
+    }
+    while (this.pendingPatchLoads.size > 0) {
+      await Promise.all(Array.from(this.pendingPatchLoads.values()));
+    }
+    this.redrawAllBrushLayers();
+  }
+
+  private drawCommittedStrokeToContext(
+    ctx: CanvasRenderingContext2D,
+    stroke: BrushStroke,
+    layerOpacity: number,
+  ): void {
+    const alpha = Math.max(0, Math.min(1, layerOpacity * stroke.opacity));
+    if (alpha <= 0) return;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+
+    if (stroke.mode === 'clone' && stroke.clonePatch) {
+      const patch = stroke.clonePatch;
+      const img = this.ensureClonePatchLoaded(patch.dataUrl);
+      if (img) {
+        ctx.drawImage(img, patch.x, patch.y, patch.width, patch.height);
+      }
+      ctx.restore();
+      return;
+    }
+
+    if (stroke.mode === 'screentone' && this.screentoneTile) {
+      const pattern = ctx.createPattern(this.screentoneTile, 'repeat');
+      ctx.strokeStyle = pattern ?? '#e4e4e7';
+    } else if (stroke.mode === 'custom') {
+      ctx.strokeStyle = stroke.color ?? '#ffffff';
+    } else {
+      ctx.strokeStyle = stroke.mode === 'black' ? '#09090b' : '#ffffff';
+    }
+
+    drawStrokePolyline(ctx, stroke.points, stroke.size);
+    ctx.restore();
+  }
+
+  /**
+   * Builds a composite canvas of all currently visible image/retouch layers in exact z-order
+   * (`Página Raw`, `Inpainting`, and all visible `Pincel` layers with previous strokes/clones),
+   * excluding `Guías` and text overlays. Used by Eyedropper and Clone source capture.
+   */
+  private buildVisibleRetouchComposite(): HTMLCanvasElement {
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, this.imageWidth);
+    canvas.height = Math.max(1, this.imageHeight);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return canvas;
+
+    const baseLayer = this.layers.find((l) => l.kind === 'base');
+    if (baseLayer && baseLayer.visible && baseLayer.opacity > 0) {
+      ctx.save();
+      ctx.globalAlpha = baseLayer.opacity;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.restore();
+    }
+
+    for (const spec of this.layers) {
+      if (!spec.visible || spec.opacity <= 0) continue;
+      if (spec.kind === 'base' && this.lastBaseImage) {
+        ctx.save();
+        ctx.globalAlpha = spec.opacity;
+        ctx.drawImage(this.lastBaseImage, 0, 0, canvas.width, canvas.height);
+        ctx.restore();
+      } else if (spec.kind === 'inpaint' && this.lastInpaintImage) {
+        ctx.save();
+        ctx.globalAlpha = spec.opacity;
+        ctx.drawImage(this.lastInpaintImage, 0, 0, canvas.width, canvas.height);
+        ctx.restore();
+      } else if (spec.kind === 'brush') {
+        for (const stroke of spec.strokes ?? []) {
+          this.drawCommittedStrokeToContext(ctx, stroke, spec.opacity);
+        }
+      }
+    }
+
+    return canvas;
+  }
+
+  private sampleColorAt(pt: { x: number; y: number }): string | null {
+    if (this.imageWidth <= 0 || this.imageHeight <= 0) return null;
+    const x = Math.max(0, Math.min(this.imageWidth - 1, Math.floor(pt.x)));
+    const y = Math.max(0, Math.min(this.imageHeight - 1, Math.floor(pt.y)));
+    const composite = this.buildVisibleRetouchComposite();
+    const ctx = composite.getContext('2d');
+    if (!ctx) return null;
+    const pixel = ctx.getImageData(x, y, 1, 1).data;
+    return rgbToHex(pixel[0], pixel[1], pixel[2]);
+  }
+
+  private updateCloneSourceMarker(pos: { x: number; y: number } | null): void {
+    if (!this.cloneSourceMarker) return;
+    if (pos && this.toolMode === 'clone') {
+      this.cloneSourceMarker.position({ x: pos.x, y: pos.y });
+      this.cloneSourceMarker.visible(true);
+      this.cloneSourceMarker.moveToTop();
+    } else {
+      this.cloneSourceMarker.visible(false);
+    }
+    this.getGuidesLayer()?.batchDraw();
   }
 
   private createStrokeShape(
@@ -318,7 +598,23 @@ export class KonvaRenderDriver implements IRenderDriver {
     mode: BrushMode,
     size: number,
     opacity: number,
+    color?: string,
+    clonePatch?: CloneStrokePatch,
   ): Konva.Shape {
+    if (mode === 'clone' && clonePatch) {
+      this.ensureClonePatchLoaded(clonePatch.dataUrl);
+      return new Konva.Shape({
+        listening: false,
+        opacity,
+        sceneFunc: (ctx) => {
+          const img = this.ensureClonePatchLoaded(clonePatch.dataUrl);
+          if (!img) return;
+          const nativeCtx = ctx._context;
+          nativeCtx.drawImage(img, clonePatch.x, clonePatch.y, clonePatch.width, clonePatch.height);
+        },
+      });
+    }
+
     const tile = this.screentoneTile;
     return new Konva.Shape({
       listening: false,
@@ -327,28 +623,49 @@ export class KonvaRenderDriver implements IRenderDriver {
         if (points.length < 2) return;
         const nativeCtx = ctx._context;
         nativeCtx.save();
-        nativeCtx.lineCap = 'round';
-        nativeCtx.lineJoin = 'round';
-        nativeCtx.lineWidth = size;
 
         if (mode === 'screentone' && tile) {
           const pattern = nativeCtx.createPattern(tile, 'repeat');
           nativeCtx.strokeStyle = pattern ?? '#e4e4e7';
+        } else if (mode === 'custom') {
+          nativeCtx.strokeStyle = color ?? '#ffffff';
         } else {
           nativeCtx.strokeStyle = mode === 'black' ? '#09090b' : '#ffffff';
         }
 
-        nativeCtx.beginPath();
-        nativeCtx.moveTo(points[0], points[1]);
-        if (points.length === 2) {
-          nativeCtx.lineTo(points[0] + 0.1, points[1] + 0.1);
-        } else {
-          for (let i = 2; i < points.length; i += 2) {
-            nativeCtx.lineTo(points[i], points[i + 1]);
-          }
-        }
-        nativeCtx.stroke();
+        drawStrokePolyline(nativeCtx, points, size);
         nativeCtx.restore();
+      },
+    });
+  }
+
+  private createLiveCloneStrokeShape(size: number, opacity: number): Konva.Shape {
+    return new Konva.Shape({
+      listening: false,
+      opacity,
+      sceneFunc: (ctx) => {
+        if (
+          !this.activeCloneSourceCanvas ||
+          !this.activeCloneOffset ||
+          this.activeStrokePoints.length < 2
+        ) {
+          return;
+        }
+        const bounds = computeStrokePatchBounds(
+          this.activeStrokePoints,
+          size,
+          this.imageWidth,
+          this.imageHeight,
+        );
+        if (!bounds) return;
+        const patchCanvas = renderClonePatchCanvas(
+          this.activeCloneSourceCanvas,
+          this.activeStrokePoints,
+          size,
+          this.activeCloneOffset,
+          bounds,
+        );
+        ctx._context.drawImage(patchCanvas, bounds.x, bounds.y, bounds.width, bounds.height);
       },
     });
   }
@@ -362,7 +679,14 @@ export class KonvaRenderDriver implements IRenderDriver {
       kLayer.destroyChildren();
       for (const stroke of spec.strokes ?? []) {
         kLayer.add(
-          this.createStrokeShape(stroke.points, stroke.mode, stroke.size, stroke.opacity),
+          this.createStrokeShape(
+            stroke.points,
+            stroke.mode,
+            stroke.size,
+            stroke.opacity,
+            stroke.color,
+            stroke.clonePatch,
+          ),
         );
       }
 
@@ -436,7 +760,86 @@ export class KonvaRenderDriver implements IRenderDriver {
         return;
       }
 
+      if (this.toolMode === 'eyedropper') {
+        const pt = this.getRelativePointerPosition();
+        if (!pt) return;
+        const hex = this.sampleColorAt(pt);
+        if (hex) {
+          this.callbacks.onPickColor?.(hex);
+        }
+        return;
+      }
+
+      if (this.toolMode === 'clone') {
+        const pt = this.getRelativePointerPosition();
+        if (!pt) return;
+
+        if (mouseEvt.altKey) {
+          evt.evt.preventDefault();
+          const clamped = {
+            x: Math.max(0, Math.min(this.imageWidth - 1, Math.round(pt.x))),
+            y: Math.max(0, Math.min(this.imageHeight - 1, Math.round(pt.y))),
+          };
+          this.cloneSourcePoint = clamped;
+          this.updateCloneSourceMarker(clamped);
+          this.callbacks.onCloneSourceChange?.(clamped);
+          return;
+        }
+
+        const targetBrushLayer = resolveTargetBrushLayer(this.layers, this.activeLayerId);
+        if (!targetBrushLayer) {
+          this.callbacks.onBrushBlockedByLock?.('Sin capa de Pincel (crea una con + Pincel)');
+          return;
+        }
+        if (targetBrushLayer.locked || !targetBrushLayer.visible) {
+          this.callbacks.onBrushBlockedByLock?.(targetBrushLayer.name);
+          return;
+        }
+        if (!this.cloneSourcePoint) {
+          this.callbacks.onCloneSourceMissing?.();
+          return;
+        }
+
+        const kBrushLayer = this.konvaLayers.get(targetBrushLayer.id);
+        if (!kBrushLayer) return;
+
+        this.activeCloneSourceCanvas = this.buildVisibleRetouchComposite();
+        this.activeCloneOffset = {
+          x: this.cloneSourcePoint.x - pt.x,
+          y: this.cloneSourcePoint.y - pt.y,
+        };
+        this.isPaintingBrush = true;
+        this.isCloningBrush = true;
+        this.paintingLayerId = targetBrushLayer.id;
+        this.activeStrokePoints = [pt.x, pt.y];
+        this.activeStrokeNode = this.createLiveCloneStrokeShape(
+          this.brushConfig.size,
+          this.brushConfig.opacity,
+        );
+        kBrushLayer.add(this.activeStrokeNode);
+        kBrushLayer.batchDraw();
+        this.updateCloneSourceMarker({
+          x: pt.x + this.activeCloneOffset.x,
+          y: pt.y + this.activeCloneOffset.y,
+        });
+        return;
+      }
+
       if (this.toolMode === 'brush') {
+        const pt = this.getRelativePointerPosition();
+        if (!pt) return;
+
+        // Photoshop-style Alt+click while in Brush samples color as temporary Eyedropper
+        // without drawing a stroke; releasing Alt returns immediately to Brush in Color mode
+        if (mouseEvt.altKey) {
+          evt.evt.preventDefault();
+          const hex = this.sampleColorAt(pt);
+          if (hex) {
+            this.callbacks.onPickColor?.(hex);
+          }
+          return;
+        }
+
         const targetBrushLayer = resolveTargetBrushLayer(this.layers, this.activeLayerId);
         if (!targetBrushLayer) {
           this.callbacks.onBrushBlockedByLock?.('Sin capa de Pincel (crea una con + Pincel)');
@@ -448,17 +851,21 @@ export class KonvaRenderDriver implements IRenderDriver {
         }
 
         const kBrushLayer = this.konvaLayers.get(targetBrushLayer.id);
-        const pt = this.getRelativePointerPosition();
-        if (!pt || !kBrushLayer) return;
+        if (!kBrushLayer) return;
+
+        const effectiveMode: BrushMode =
+          this.brushConfig.mode === 'clone' ? 'white' : this.brushConfig.mode;
 
         this.isPaintingBrush = true;
+        this.isCloningBrush = false;
         this.paintingLayerId = targetBrushLayer.id;
         this.activeStrokePoints = [pt.x, pt.y];
         this.activeStrokeNode = this.createStrokeShape(
           this.activeStrokePoints,
-          this.brushConfig.mode,
+          effectiveMode,
           this.brushConfig.size,
           this.brushConfig.opacity,
+          this.brushConfig.customColor,
         );
         kBrushLayer.add(this.activeStrokeNode);
         kBrushLayer.batchDraw();
@@ -494,18 +901,22 @@ export class KonvaRenderDriver implements IRenderDriver {
       const pt = this.getRelativePointerPosition();
       const guidesLayer = this.getGuidesLayer();
 
-      if (this.toolMode === 'brush' && this.brushCursorRing && pt) {
+      if ((this.toolMode === 'brush' || this.toolMode === 'clone') && this.brushCursorRing && pt) {
         const target = resolveTargetBrushLayer(this.layers, this.activeLayerId);
         const canPaint = Boolean(target && !target.locked && target.visible);
-        if (canPaint) {
+        if (canPaint && !this.isAltHeld) {
           this.brushCursorRing.position({ x: pt.x, y: pt.y });
           this.brushCursorRing.radius(this.brushConfig.size / 2);
           this.brushCursorRing.stroke(
-            this.brushConfig.mode === 'black'
-              ? '#f59e0b'
-              : this.brushConfig.mode === 'screentone'
-                ? '#10b981'
-                : '#6366f1',
+            this.toolMode === 'clone'
+              ? '#06b6d4'
+              : this.brushConfig.mode === 'black'
+                ? '#f59e0b'
+                : this.brushConfig.mode === 'screentone'
+                  ? '#10b981'
+                  : this.brushConfig.mode === 'custom'
+                    ? (this.brushConfig.customColor ?? '#6366f1')
+                    : '#6366f1',
           );
           this.brushCursorRing.visible(true);
           this.brushCursorRing.moveToTop();
@@ -515,13 +926,24 @@ export class KonvaRenderDriver implements IRenderDriver {
         guidesLayer?.batchDraw();
       }
 
-      if (this.toolMode === 'brush' && this.isPaintingBrush && pt && this.paintingLayerId) {
+      if (
+        (this.toolMode === 'brush' || this.toolMode === 'clone') &&
+        this.isPaintingBrush &&
+        pt &&
+        this.paintingLayerId
+      ) {
         const len = this.activeStrokePoints.length;
         const lastX = this.activeStrokePoints[len - 2];
         const lastY = this.activeStrokePoints[len - 1];
         if (Math.hypot(pt.x - lastX, pt.y - lastY) >= 1.5) {
           this.activeStrokePoints.push(pt.x, pt.y);
           this.konvaLayers.get(this.paintingLayerId)?.batchDraw();
+          if (this.isCloningBrush && this.activeCloneOffset) {
+            this.updateCloneSourceMarker({
+              x: pt.x + this.activeCloneOffset.x,
+              y: pt.y + this.activeCloneOffset.y,
+            });
+          }
         }
         return;
       }
@@ -537,7 +959,7 @@ export class KonvaRenderDriver implements IRenderDriver {
     });
 
     this.stage.on('mouseup touchend', () => {
-      if (this.toolMode === 'brush' && this.isPaintingBrush) {
+      if ((this.toolMode === 'brush' || this.toolMode === 'clone') && this.isPaintingBrush) {
         this.finishBrushStroke();
         return;
       }
@@ -563,7 +985,15 @@ export class KonvaRenderDriver implements IRenderDriver {
   }
 
   private finishBrushStroke(): void {
+    const wasCloning = this.isCloningBrush;
+    const sourceCanvas = this.activeCloneSourceCanvas;
+    const cloneOffset = this.activeCloneOffset;
+
     this.isPaintingBrush = false;
+    this.isCloningBrush = false;
+    this.activeCloneSourceCanvas = null;
+    this.activeCloneOffset = null;
+
     const layerId = this.paintingLayerId;
     this.paintingLayerId = null;
     const points = [...this.activeStrokePoints];
@@ -571,13 +1001,62 @@ export class KonvaRenderDriver implements IRenderDriver {
     this.activeStrokeNode?.destroy();
     this.activeStrokeNode = null;
 
+    if (wasCloning) {
+      this.updateCloneSourceMarker(this.cloneSourcePoint);
+    }
+
     if (points.length >= 2 && layerId) {
+      if (wasCloning) {
+        if (!sourceCanvas || !cloneOffset) return;
+        const bounds = computeStrokePatchBounds(
+          points,
+          this.brushConfig.size,
+          this.imageWidth,
+          this.imageHeight,
+        );
+        if (!bounds) return;
+
+        const patchCanvas = renderClonePatchCanvas(
+          sourceCanvas,
+          points,
+          this.brushConfig.size,
+          cloneOffset,
+          bounds,
+        );
+        const dataUrl = encodeCompactPatchDataUrl(patchCanvas);
+        // Cache immediately so redrawing the committed stroke has zero flicker
+        this.clonePatchImageCache.set(dataUrl, patchCanvas);
+
+        const stroke: BrushStroke = {
+          id: `stroke-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          mode: 'clone',
+          size: this.brushConfig.size,
+          opacity: this.brushConfig.opacity,
+          points,
+          cloneOffset: {
+            x: Math.round(cloneOffset.x * 100) / 100,
+            y: Math.round(cloneOffset.y * 100) / 100,
+          },
+          clonePatch: {
+            ...bounds,
+            dataUrl,
+          },
+        };
+        this.callbacks.onAddBrushStroke?.(stroke, layerId);
+        return;
+      }
+
+      const effectiveMode: BrushMode =
+        this.brushConfig.mode === 'clone' ? 'white' : this.brushConfig.mode;
       const stroke: BrushStroke = {
         id: `stroke-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        mode: this.brushConfig.mode,
+        mode: effectiveMode,
         size: this.brushConfig.size,
         opacity: this.brushConfig.opacity,
         points,
+        ...(effectiveMode === 'custom'
+          ? { color: this.brushConfig.customColor ?? '#ffffff' }
+          : {}),
       };
       this.callbacks.onAddBrushStroke?.(stroke, layerId);
     }
@@ -619,6 +1098,8 @@ export class KonvaRenderDriver implements IRenderDriver {
     this.lastBaseImage = img;
     this.imageWidth = width;
     this.imageHeight = height;
+    this.cloneSourcePoint = null;
+    this.updateCloneSourceMarker(null);
 
     const baseLayer = this.getLayerByKind('base');
     if (!baseLayer) return;
@@ -1054,6 +1535,16 @@ export class KonvaRenderDriver implements IRenderDriver {
     this.updateContainerCursor();
   }
 
+  setAltKeyHeld(active: boolean): void {
+    if (this.isAltHeld === active) return;
+    this.isAltHeld = active;
+    if (active && this.brushCursorRing) {
+      this.brushCursorRing.visible(false);
+      this.getGuidesLayer()?.batchDraw();
+    }
+    this.updateContainerCursor();
+  }
+
   setToolMode(mode: CanvasToolMode): void {
     this.toolMode = mode;
     if (!this.stage) return;
@@ -1061,9 +1552,10 @@ export class KonvaRenderDriver implements IRenderDriver {
     this.stage.draggable(mode === 'pan');
     this.updateContainerCursor();
 
-    if (mode !== 'brush' && this.brushCursorRing) {
+    if (mode !== 'brush' && mode !== 'clone' && this.brushCursorRing) {
       this.brushCursorRing.visible(false);
     }
+    this.updateCloneSourceMarker(mode === 'clone' ? this.cloneSourcePoint : null);
 
     for (const group of this.bubbleOverlayGroups.values()) {
       const locked = Boolean(group.getAttr('isLocked'));
@@ -1124,8 +1616,21 @@ export class KonvaRenderDriver implements IRenderDriver {
     this.setViewport({ scale, offsetX, offsetY });
   }
 
+  fitToWidth(): void {
+    if (!this.stage) return;
+    const vp = computeFitToWidthViewport(
+      this.stage.width(),
+      this.stage.height(),
+      this.imageWidth,
+      this.imageHeight,
+    );
+    this.setViewport(vp);
+  }
+
   async exportImage(options: ExportOptions = {}): Promise<string> {
     if (!this.stage) throw new Error('Stage no inicializado');
+    await this.waitForBrushAssets();
+
     const prevTransform = this.getViewport();
     const guidesLayer = this.getGuidesLayer();
     const prevOverlayVisible = guidesLayer?.visible() ?? true;

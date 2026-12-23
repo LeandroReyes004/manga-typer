@@ -1,3 +1,4 @@
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -15,14 +16,34 @@ const DETECTOR_SPEC = {
   label: 'Comic Auto-Detector Full (RT-DETR-v2 INT8 · 41.8 MB)',
   url: 'https://huggingface.co/ogkalu/comic-text-and-bubble-detector/resolve/main/detector_int8.onnx',
   approxMb: 41.8,
+  minBytes: 1_000_000,
 };
 
-const OCR_DET_SPEC = {
-  fileName: 'ppocr-v4-det.onnx',
-  label: 'PP-OCRv4 Line Detector (4.5 MB)',
-  url: 'https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_det_infer.onnx',
-  approxMb: 4.5,
+const OCR_DET_SPECS = {
+  v4: {
+    variant: 'v4',
+    fileName: 'ppocr-v4-det.onnx',
+    label: 'PP-OCRv4 Line Detector (4.5 MB)',
+    url: 'https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_det_infer.onnx',
+    license: 'Apache-2.0',
+    approxMb: 4.5,
+    minBytes: 1_000_000,
+  },
+  v5_ko: {
+    variant: 'v5_ko',
+    fileName: 'ppocr-v5-mobile-det.onnx',
+    label: 'PP-OCRv5 Mobile Line Detector Coreano (4.6 MB)',
+    url: 'https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx/resolve/main/inference.onnx',
+    license: 'Apache-2.0',
+    approxMb: 4.6,
+    minBytes: 4_000_000,
+    expectedBytes: 4_826_518,
+    sha256: 'a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d',
+  },
 };
+
+// Backwards-compatible alias for EN/JA default detector spec
+const OCR_DET_SPEC = OCR_DET_SPECS.v4;
 
 const OCR_REC_SPECS = {
   en: {
@@ -31,7 +52,9 @@ const OCR_REC_SPECS = {
     label: 'PP-OCRv5 Inglés (7.5 MB)',
     modelUrl: 'https://huggingface.co/monkt/paddleocr-onnx/resolve/main/languages/english/rec.onnx',
     dictUrl: 'https://huggingface.co/monkt/paddleocr-onnx/resolve/main/languages/english/dict.txt',
+    license: 'Apache-2.0',
     approxMb: 7.5,
+    minBytes: 1_000_000,
   },
   ko: {
     modelFile: 'ppocr-ko-rec.onnx',
@@ -39,7 +62,9 @@ const OCR_REC_SPECS = {
     label: 'PP-OCRv5 Coreano+EN (12.8 MB)',
     modelUrl: 'https://huggingface.co/monkt/paddleocr-onnx/resolve/main/languages/korean/rec.onnx',
     dictUrl: 'https://huggingface.co/monkt/paddleocr-onnx/resolve/main/languages/korean/dict.txt',
+    license: 'Apache-2.0',
     approxMb: 12.8,
+    minBytes: 1_000_000,
   },
   ja: {
     modelFile: 'ppocr-ja-rec.onnx',
@@ -50,7 +75,9 @@ const OCR_REC_SPECS = {
       'https://huggingface.co/itextresearch/itext-japan_PP-OCRv3_mobile_rec_infer/resolve/main/inference.onnx',
     ymlUrl:
       'https://huggingface.co/itextresearch/itext-japan_PP-OCRv3_mobile_rec_infer/raw/main/inference.yml',
+    license: 'Apache-2.0',
     approxMb: 9.6,
+    minBytes: 1_000_000,
   },
 };
 
@@ -70,10 +97,21 @@ const WATERMARK_PATTERNS = [
 ];
 
 let detectorSession = null;
-let ocrDetSession = null;
+const ocrDetSessions = {
+  v4: null,
+  v5_ko: null,
+};
 let ocrRecSession = null;
 let ocrRecLang = null;
 let ocrRecDict = null;
+
+function getOcrDetectorVariantForLang(lang) {
+  return lang === 'ko' ? 'v5_ko' : 'v4';
+}
+
+function getOcrDetSpecForLang(lang) {
+  return OCR_DET_SPECS[getOcrDetectorVariantForLang(lang)];
+}
 
 function getModelsDir(userDataPath) {
   const dir = path.join(userDataPath, 'models');
@@ -85,21 +123,150 @@ function getCpuThreads() {
   return Math.max(2, Math.min(6, os.cpus().length || 4));
 }
 
-async function downloadFileIfMissing(url, destPath, label, emitProgress, percent) {
-  if (fs.existsSync(destPath) && fs.statSync(destPath).size > 100) {
+function computeBufferSha256(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+function isValidModelFile(filePath, validation = {}) {
+  try {
+    if (!fs.existsSync(filePath)) return false;
+    const st = fs.statSync(filePath);
+    if (!st.isFile()) return false;
+    const minBytes = typeof validation.minBytes === 'number' ? validation.minBytes : 100;
+    if (st.size < minBytes) return false;
+    if (typeof validation.expectedBytes === 'number' && st.size !== validation.expectedBytes) {
+      return false;
+    }
+    if (validation.sha256) {
+      const actualSha = computeBufferSha256(fs.readFileSync(filePath));
+      if (actualSha.toLowerCase() !== String(validation.sha256).toLowerCase()) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveBundledModelPath(fileName, validation = {}, options = {}) {
+  const candidates = [];
+  const resourcesPath =
+    typeof options.resourcesPath === 'string'
+      ? options.resourcesPath
+      : typeof process.resourcesPath === 'string'
+        ? process.resourcesPath
+        : null;
+  if (resourcesPath) {
+    candidates.push(path.join(resourcesPath, 'models', fileName));
+  }
+  const bundledDir =
+    typeof options.bundledDir === 'string'
+      ? options.bundledDir
+      : path.join(__dirname, 'bundled-models');
+  candidates.push(path.join(bundledDir, fileName));
+
+  for (const candidate of candidates) {
+    if (isValidModelFile(candidate, validation)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+async function downloadFileIfMissing(
+  url,
+  destPath,
+  label,
+  emitProgress,
+  percent,
+  validation = {},
+) {
+  if (isValidModelFile(destPath, validation)) {
     return destPath;
   }
-  emitProgress?.(`Descargando ${label}...`, percent);
-  const res = await fetch(url);
-  if (!res.ok) {
-    throw new Error(`Error descargando ${label} (HTTP ${res.status})`);
+
+  // Remove any stale/truncated file from a previously interrupted download
+  if (fs.existsSync(destPath)) {
+    try {
+      fs.unlinkSync(destPath);
+    } catch {
+      // Ignore unlink failure and overwrite on atomic rename
+    }
   }
+
+  emitProgress?.(`Descargando ${label}...`, percent);
   const partPath = `${destPath}.part`;
-  const buf = Buffer.from(await res.arrayBuffer());
-  fs.writeFileSync(partPath, buf);
-  if (fs.existsSync(destPath)) fs.unlinkSync(destPath);
-  fs.renameSync(partPath, destPath);
-  return destPath;
+  const cleanupPart = () => {
+    try {
+      if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
+    } catch {
+      // Ignore cleanup failure
+    }
+  };
+
+  cleanupPart();
+
+  try {
+    const res = await fetch(url);
+    if (!res.ok) {
+      throw new Error(
+        `No se pudo descargar ${label} (HTTP ${res.status}). Verifica tu conexión e inténtalo de nuevo.`,
+      );
+    }
+
+    const expectedHeaderLen = Number(res.headers.get('content-length') || 0);
+    const buf = Buffer.from(await res.arrayBuffer());
+
+    if (expectedHeaderLen > 0 && buf.length !== expectedHeaderLen) {
+      throw new Error(
+        `La descarga de ${label} se cortó (${buf.length} de ${expectedHeaderLen} bytes). No se guardó ningún archivo incompleto; vuelve a intentarlo.`,
+      );
+    }
+
+    const minBytes = typeof validation.minBytes === 'number' ? validation.minBytes : 100;
+    if (buf.length < minBytes) {
+      throw new Error(
+        `La descarga de ${label} quedó incompleta (${buf.length} bytes). No se guardó ningún archivo corrupto; vuelve a intentarlo.`,
+      );
+    }
+
+    if (typeof validation.expectedBytes === 'number' && buf.length !== validation.expectedBytes) {
+      throw new Error(
+        `El tamaño de ${label} no coincide (${buf.length} bytes, se esperaban ${validation.expectedBytes}). Descarga cancelada para evitar un modelo corrupto.`,
+      );
+    }
+
+    if (validation.sha256) {
+      const actualSha = computeBufferSha256(buf);
+      if (actualSha.toLowerCase() !== String(validation.sha256).toLowerCase()) {
+        throw new Error(
+          `La verificación de integridad (SHA-256) falló para ${label}. La descarga quedó dañada y fue descartada; vuelve a intentarlo.`,
+        );
+      }
+    }
+
+    fs.mkdirSync(path.dirname(destPath), { recursive: true });
+    fs.writeFileSync(partPath, buf);
+
+    if (!isValidModelFile(partPath, validation)) {
+      throw new Error(
+        `El archivo temporal de ${label} no superó la comprobación en disco. Vuelve a intentarlo.`,
+      );
+    }
+
+    if (fs.existsSync(destPath)) fs.unlinkSync(destPath);
+    fs.renameSync(partPath, destPath);
+    return destPath;
+  } catch (err) {
+    cleanupPart();
+    const msg =
+      err instanceof Error
+        ? err.message
+        : `Error inesperado descargando ${label}. Vuelve a intentarlo.`;
+    emitProgress?.(`Error: ${msg}`, 0);
+    throw new Error(msg);
+  }
 }
 
 function parseJaDictFromYml(ymlPath, dictPath) {
@@ -126,27 +293,26 @@ function parseJaDictFromYml(ymlPath, dictPath) {
 
 function checkCachedDetectorOcrModels(userDataPath) {
   const dir = getModelsDir(userDataPath);
-  const has = (name, minBytes = 100_000) => {
-    try {
-      const p = path.join(dir, name);
-      return fs.existsSync(p) && fs.statSync(p).size >= minBytes;
-    } catch {
-      return false;
-    }
-  };
+  const has = (name, validation = { minBytes: 100_000 }) =>
+    isValidModelFile(path.join(dir, name), validation);
+  const hasKoDet =
+    Boolean(resolveBundledModelPath(OCR_DET_SPECS.v5_ko.fileName, OCR_DET_SPECS.v5_ko)) ||
+    has(OCR_DET_SPECS.v5_ko.fileName, OCR_DET_SPECS.v5_ko);
   return {
-    detectorCached: has(DETECTOR_SPEC.fileName, 1_000_000),
-    ocrDetCached: has(OCR_DET_SPEC.fileName, 1_000_000),
-    ocrEnCached: has(OCR_REC_SPECS.en.modelFile, 1_000_000),
-    ocrKoCached: has(OCR_REC_SPECS.ko.modelFile, 1_000_000),
-    ocrJaCached: has(OCR_REC_SPECS.ja.modelFile, 1_000_000),
+    detectorCached: has(DETECTOR_SPEC.fileName, { minBytes: DETECTOR_SPEC.minBytes }),
+    ocrDetCached: has(OCR_DET_SPECS.v4.fileName, { minBytes: OCR_DET_SPECS.v4.minBytes }),
+    ocrDetKoCached: hasKoDet,
+    ocrEnCached: has(OCR_REC_SPECS.en.modelFile, { minBytes: OCR_REC_SPECS.en.minBytes }),
+    ocrKoCached: has(OCR_REC_SPECS.ko.modelFile, { minBytes: OCR_REC_SPECS.ko.minBytes }),
+    ocrJaCached: has(OCR_REC_SPECS.ja.modelFile, { minBytes: OCR_REC_SPECS.ja.minBytes }),
   };
 }
 
 async function releaseDetectorOcrSessions() {
-  const toRelease = [detectorSession, ocrDetSession, ocrRecSession];
+  const toRelease = [detectorSession, ocrDetSessions.v4, ocrDetSessions.v5_ko, ocrRecSession];
   detectorSession = null;
-  ocrDetSession = null;
+  ocrDetSessions.v4 = null;
+  ocrDetSessions.v5_ko = null;
   ocrRecSession = null;
   ocrRecLang = null;
   ocrRecDict = null;
@@ -165,7 +331,14 @@ async function ensureDetectorSession(userDataPath, emitProgress) {
   if (detectorSession) return detectorSession;
   const dir = getModelsDir(userDataPath);
   const modelPath = path.join(dir, DETECTOR_SPEC.fileName);
-  await downloadFileIfMissing(DETECTOR_SPEC.url, modelPath, DETECTOR_SPEC.label, emitProgress, 12);
+  await downloadFileIfMissing(
+    DETECTOR_SPEC.url,
+    modelPath,
+    DETECTOR_SPEC.label,
+    emitProgress,
+    12,
+    { minBytes: DETECTOR_SPEC.minBytes },
+  );
   emitProgress?.('Inicializando Auto-Detector ONNX...', 20);
   const runtime = getOrt();
   detectorSession = await runtime.InferenceSession.create(modelPath, {
@@ -176,18 +349,27 @@ async function ensureDetectorSession(userDataPath, emitProgress) {
   return detectorSession;
 }
 
-async function ensureOcrDetSession(userDataPath, emitProgress) {
-  if (ocrDetSession) return ocrDetSession;
-  const dir = getModelsDir(userDataPath);
-  const modelPath = path.join(dir, OCR_DET_SPEC.fileName);
-  await downloadFileIfMissing(OCR_DET_SPEC.url, modelPath, OCR_DET_SPEC.label, emitProgress, 15);
+async function ensureOcrDetSession(userDataPath, lang, emitProgress) {
+  const spec = getOcrDetSpecForLang(lang);
+  if (ocrDetSessions[spec.variant]) {
+    return { session: ocrDetSessions[spec.variant], variant: spec.variant };
+  }
+
+  let modelPath = resolveBundledModelPath(spec.fileName, spec);
+  if (!modelPath) {
+    const dir = getModelsDir(userDataPath);
+    modelPath = path.join(dir, spec.fileName);
+    await downloadFileIfMissing(spec.url, modelPath, spec.label, emitProgress, 15, spec);
+  }
+
   const runtime = getOrt();
-  ocrDetSession = await runtime.InferenceSession.create(modelPath, {
+  const session = await runtime.InferenceSession.create(modelPath, {
     executionProviders: ['cpu'],
     graphOptimizationLevel: 'all',
     intraOpNumThreads: getCpuThreads(),
   });
-  return ocrDetSession;
+  ocrDetSessions[spec.variant] = session;
+  return { session, variant: spec.variant };
 }
 
 async function ensureOcrRecSession(userDataPath, lang, emitProgress) {
@@ -212,13 +394,24 @@ async function ensureOcrRecSession(userDataPath, lang, emitProgress) {
   const modelPath = path.join(dir, spec.modelFile);
   const dictPath = path.join(dir, spec.dictFile);
 
-  await downloadFileIfMissing(spec.modelUrl, modelPath, spec.label, emitProgress, 22);
+  await downloadFileIfMissing(spec.modelUrl, modelPath, spec.label, emitProgress, 22, {
+    minBytes: spec.minBytes,
+  });
   if (effectiveLang === 'ja') {
     const ymlPath = path.join(dir, spec.ymlFile);
-    await downloadFileIfMissing(spec.ymlUrl, ymlPath, 'Diccionario Japonés', emitProgress, 28);
+    await downloadFileIfMissing(spec.ymlUrl, ymlPath, 'Diccionario Japonés', emitProgress, 28, {
+      minBytes: 500,
+    });
     parseJaDictFromYml(ymlPath, dictPath);
   } else {
-    await downloadFileIfMissing(spec.dictUrl, dictPath, `Diccionario ${effectiveLang}`, emitProgress, 28);
+    await downloadFileIfMissing(
+      spec.dictUrl,
+      dictPath,
+      `Diccionario ${effectiveLang}`,
+      emitProgress,
+      28,
+      { minBytes: 100 },
+    );
   }
 
   const dictLines = fs
@@ -667,7 +860,15 @@ function isWatermarkText(text) {
   return WATERMARK_PATTERNS.some((rx) => rx.test(clean));
 }
 
-async function runSingleLangBatch(userDataPath, detSession, lang, crops, emitProgress, ocrOptions = {}) {
+async function runSingleLangBatch(
+  userDataPath,
+  detSession,
+  detVariant,
+  lang,
+  crops,
+  emitProgress,
+  ocrOptions = {},
+) {
   const { session: recSession, dict, lang: activeLang } = await ensureOcrRecSession(
     userDataPath,
     lang,
@@ -682,13 +883,16 @@ async function runSingleLangBatch(userDataPath, detSession, lang, crops, emitPro
     const pct = Math.round(38 + (idx / Math.max(1, total)) * 56);
     emitProgress?.(`RapidOCR (${activeLang.toUpperCase()}) leyendo globo ${idx + 1}/${total}...`, pct);
 
-    let lineBoxes = crop._cachedLines;
+    if (!crop._cachedLinesByDet) {
+      crop._cachedLinesByDet = {};
+    }
+    let lineBoxes = crop._cachedLinesByDet[detVariant];
     if (!lineBoxes) {
       lineBoxes = await detectLinesInCrop(detSession, crop.rgba, crop.width, crop.height, ocrOptions);
       if (lineBoxes.length === 0) {
         lineBoxes = [{ x: 0, y: 0, width: crop.width, height: crop.height }];
       }
-      crop._cachedLines = lineBoxes;
+      crop._cachedLinesByDet[detVariant] = lineBoxes;
     }
 
     const ordered = [...lineBoxes];
@@ -747,11 +951,12 @@ async function runNativeRapidOcrBatch(userDataPath, payload, emitProgress) {
   const { lang = 'en', crops = [], ocrOptions = {} } = payload || {};
   if (!Array.isArray(crops) || crops.length === 0) return [];
 
-  const detSession = await ensureOcrDetSession(userDataPath, emitProgress);
   const initialLang = lang === 'auto' ? 'en' : lang;
+  const primaryDet = await ensureOcrDetSession(userDataPath, initialLang, emitProgress);
   const primary = await runSingleLangBatch(
     userDataPath,
-    detSession,
+    primaryDet.session,
+    primaryDet.variant,
     initialLang,
     crops,
     emitProgress,
@@ -765,9 +970,11 @@ async function runNativeRapidOcrBatch(userDataPath, payload, emitProgress) {
 
   if (initialLang !== 'en' && avgPrimaryConf < 0.68) {
     emitProgress?.('Confianza baja en idioma elegido; comprobando Inglés automáticamente...', 85);
+    const enDet = await ensureOcrDetSession(userDataPath, 'en', emitProgress);
     const enAttempt = await runSingleLangBatch(
       userDataPath,
-      detSession,
+      enDet.session,
+      enDet.variant,
       'en',
       crops,
       emitProgress,
@@ -781,9 +988,11 @@ async function runNativeRapidOcrBatch(userDataPath, payload, emitProgress) {
   } else if (lang === 'auto' && avgPrimaryConf < 0.72) {
     // In Auto mode, if English confidence is low, test Korean (which also handles Latin+Hangul)
     emitProgress?.('Auto-idioma comprobando Coreano/Japonés...', 85);
+    const koDet = await ensureOcrDetSession(userDataPath, 'ko', emitProgress);
     const koAttempt = await runSingleLangBatch(
       userDataPath,
-      detSession,
+      koDet.session,
+      koDet.variant,
       'ko',
       crops,
       emitProgress,
@@ -800,15 +1009,15 @@ async function runNativeRapidOcrBatch(userDataPath, payload, emitProgress) {
 }
 
 async function runNativeTextLineDetectBatch(userDataPath, payload, emitProgress) {
-  const { crops = [], ocrOptions = {} } = payload || {};
+  const { lang = 'en', crops = [], ocrOptions = {} } = payload || {};
   if (!Array.isArray(crops) || crops.length === 0) return [];
 
-  const detSession = await ensureOcrDetSession(userDataPath, emitProgress);
+  const det = await ensureOcrDetSession(userDataPath, lang, emitProgress);
   const results = [];
   for (let idx = 0; idx < crops.length; idx += 1) {
     const crop = crops[idx];
     const detected = await detectLinesInCrop(
-      detSession,
+      det.session,
       crop.rgba,
       crop.width,
       crop.height,
@@ -823,6 +1032,14 @@ async function runNativeTextLineDetectBatch(userDataPath, payload, emitProgress)
 }
 
 module.exports = {
+  OCR_DET_SPEC,
+  OCR_DET_SPECS,
+  OCR_REC_SPECS,
+  getOcrDetectorVariantForLang,
+  getOcrDetSpecForLang,
+  isValidModelFile,
+  resolveBundledModelPath,
+  downloadFileIfMissing,
   checkCachedDetectorOcrModels,
   releaseDetectorOcrSessions,
   runNativeComicDetection,
