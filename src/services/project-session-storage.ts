@@ -1,3 +1,4 @@
+import type { PageOcrReadStatus } from '../core/engine/chapter-batch-ocr';
 import {
   BUILTIN_LAYER_IDS,
   createDefaultLayers,
@@ -38,6 +39,8 @@ export interface ChapterPage {
   layers: CanvasLayer[];
   activeLayerId: string;
   isSamplePage?: boolean;
+  ocrReadStatus?: PageOcrReadStatus;
+  ocrReadError?: string;
 }
 
 export interface ChapterProjectSession {
@@ -73,6 +76,8 @@ export interface StoredChapterPageMeta {
   activeLayerId: string;
   isSamplePage?: boolean;
   hasInpainted: boolean;
+  ocrReadStatus?: PageOcrReadStatus;
+  ocrReadError?: string;
 }
 
 export type ProjectImportResult =
@@ -137,6 +142,8 @@ export function createChapterPage(
     layers?: CanvasLayer[];
     activeLayerId?: string;
     isSamplePage?: boolean;
+    ocrReadStatus?: PageOcrReadStatus;
+    ocrReadError?: string;
   },
 ): ChapterPage {
   const layers =
@@ -152,6 +159,8 @@ export function createChapterPage(
     layers,
     activeLayerId: options?.activeLayerId ?? BUILTIN_LAYER_IDS.defaultBrush,
     isSamplePage: options?.isSamplePage ?? false,
+    ...(options?.ocrReadStatus !== undefined ? { ocrReadStatus: options.ocrReadStatus } : {}),
+    ...(options?.ocrReadError !== undefined ? { ocrReadError: options.ocrReadError } : {}),
   };
 }
 
@@ -372,6 +381,8 @@ interface PersistedPageSnapshot {
   layers: CanvasLayer[];
   activeLayerId: string;
   isSamplePage?: boolean;
+  ocrReadStatus?: PageOcrReadStatus;
+  ocrReadError?: string;
   rawImage: string;
   inpaintedImage: string | null;
 }
@@ -393,6 +404,8 @@ function toStoredPageMeta(page: ChapterPage): StoredChapterPageMeta {
     activeLayerId: page.activeLayerId,
     isSamplePage: Boolean(page.isSamplePage),
     hasInpainted: Boolean(page.inpaintedImage),
+    ...(page.ocrReadStatus !== undefined ? { ocrReadStatus: page.ocrReadStatus } : {}),
+    ...(page.ocrReadError !== undefined ? { ocrReadError: page.ocrReadError } : {}),
   };
 }
 
@@ -406,7 +419,9 @@ function isPageMetaDirty(page: ChapterPage, prev: PersistedPageSnapshot | undefi
     prev.layers !== page.layers ||
     prev.activeLayerId !== page.activeLayerId ||
     Boolean(prev.isSamplePage) !== Boolean(page.isSamplePage) ||
-    Boolean(prev.inpaintedImage) !== Boolean(page.inpaintedImage)
+    Boolean(prev.inpaintedImage) !== Boolean(page.inpaintedImage) ||
+    prev.ocrReadStatus !== page.ocrReadStatus ||
+    prev.ocrReadError !== page.ocrReadError
   );
 }
 
@@ -431,6 +446,8 @@ export function createChapterPersistenceController(backend: ChapterStorageBacken
         layers: p.layers,
         activeLayerId: p.activeLayerId,
         isSamplePage: p.isSamplePage,
+        ocrReadStatus: p.ocrReadStatus,
+        ocrReadError: p.ocrReadError,
         rawImage: p.rawImage,
         inpaintedImage: p.inpaintedImage,
       });
@@ -569,6 +586,16 @@ export function createChapterPersistenceController(backend: ChapterStorageBacken
           layers: sanitizedLayers,
           activeLayerId,
           isSamplePage: Boolean(pageMeta.isSamplePage),
+          ocrReadStatus:
+            pageMeta.ocrReadStatus === 'done' ||
+            pageMeta.ocrReadStatus === 'failed' ||
+            pageMeta.ocrReadStatus === 'unread'
+              ? pageMeta.ocrReadStatus
+              : undefined,
+          ocrReadError:
+            typeof pageMeta.ocrReadError === 'string' && pageMeta.ocrReadError
+              ? pageMeta.ocrReadError
+              : undefined,
         }),
       );
     }
@@ -1079,6 +1106,14 @@ export function validateChapterProjectSession(raw: unknown): ProjectImportResult
                 ? p.activeLayerId
                 : layers.find((l) => l.kind === 'brush')?.id ?? BUILTIN_LAYER_IDS.typesetting,
             isSamplePage: Boolean(p.isSamplePage),
+            ocrReadStatus:
+              p.ocrReadStatus === 'done' ||
+              p.ocrReadStatus === 'failed' ||
+              p.ocrReadStatus === 'unread'
+                ? p.ocrReadStatus
+                : undefined,
+            ocrReadError:
+              typeof p.ocrReadError === 'string' && p.ocrReadError ? p.ocrReadError : undefined,
           },
         ),
       );
@@ -1194,6 +1229,8 @@ export async function buildChapterProjectBlob(
       layers: page.layers,
       activeLayerId: page.activeLayerId,
       isSamplePage: Boolean(page.isSamplePage),
+      ...(page.ocrReadStatus !== undefined ? { ocrReadStatus: page.ocrReadStatus } : {}),
+      ...(page.ocrReadError !== undefined ? { ocrReadError: page.ocrReadError } : {}),
     });
     parts.push(`${metaPrefix.slice(0, -1)},"rawImage":`);
 

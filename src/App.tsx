@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AIPipelineModal } from './components/AIPipelineModal';
+import { ChapterBatchSummaryModal } from './components/ChapterBatchSummaryModal';
 import { DesktopFilePickerModal } from './components/DesktopFilePickerModal';
 import {
   EditorToolbar,
@@ -19,6 +20,15 @@ import type {
   ViewportState,
 } from './core/drivers/render-driver';
 import { autoFitTextToBubble } from './core/engine/auto-fit';
+import {
+  buildChapterReadAuditSummary,
+  classifyChapterPagesForBatchRead,
+  mergeDetectedBubblesPreservingExisting,
+  runChapterBatchRead,
+  type ChapterBatchProgress,
+  type ChapterBatchReadMode,
+  type ChapterBatchRunSummary,
+} from './core/engine/chapter-batch-ocr';
 import {
   BUILTIN_LAYER_IDS,
   createCustomLayer,
@@ -113,10 +123,14 @@ export function App() {
 
   // Multi-page chapter state
   const [chapterId, setChapterId] = useState<string>(() => generateChapterId());
+  const chapterIdRef = useRef<string>(chapterId);
+  chapterIdRef.current = chapterId;
   const [pages, setPages] = useState<ChapterPage[]>([]);
   const pagesRef = useRef<ChapterPage[]>([]);
   pagesRef.current = pages;
   const [activePageIndex, setActivePageIndex] = useState<number>(0);
+  const activePageIndexRef = useRef<number>(activePageIndex);
+  activePageIndexRef.current = activePageIndex;
   const [baseImage, setBaseImage] = useState<HTMLImageElement | null>(null);
   const [inpaintedImage, setInpaintedImage] = useState<HTMLImageElement | null>(null);
   const [sessionHydrated, setSessionHydrated] = useState<boolean>(false);
@@ -157,6 +171,15 @@ export function App() {
     mode: 'create' | 'edit';
   }>({ open: false, mode: 'edit' });
   const [pipelineProgress, setPipelineProgress] = useState<PipelineProgressEvent | null>(null);
+  const [batchProgress, setBatchProgress] = useState<ChapterBatchProgress | null>(null);
+  const [batchSummary, setBatchSummary] = useState<ChapterBatchRunSummary | null>(null);
+  const [pendingLangWarning, setPendingLangWarning] = useState<{
+    lang: 'ja' | 'ko';
+    mode: ChapterBatchReadMode;
+    targetPageIds?: string[];
+  } | null>(null);
+  const batchCancelRef = useRef<boolean>(false);
+  const batchRunningRef = useRef<boolean>(false);
   const [desktopPickerState, setDesktopPickerState] = useState<{
     open: boolean;
     mode: 'replace' | 'append';
@@ -188,6 +211,13 @@ export function App() {
     () => profiles.find((p) => p.id === activeProfileId) ?? profiles[0],
     [profiles, activeProfileId],
   );
+  const activeProfileRef = useRef<ProjectProfile>(activeProfile);
+  activeProfileRef.current = activeProfile;
+
+  const chapterReviewCount = useMemo(() => {
+    const c = classifyChapterPagesForBatchRead(pages);
+    return c.failedIds.length + c.partialManualIds.length + c.doneZeroBubbleIds.length;
+  }, [pages]);
 
   const showToast = useCallback((text: string, type: 'info' | 'error' = 'info') => {
     setToast({ text, type });
@@ -220,6 +250,8 @@ export function App() {
 
   useEffect(() => {
     return () => {
+      batchCancelRef.current = true;
+      chapterIdRef.current = '__unmounted__';
       orchestratorRef.current.releaseLocalOcrMemory();
     };
   }, []);
@@ -232,6 +264,15 @@ export function App() {
     savePersistedActiveProfileId(activeProfileId);
   }, [activeProfileId]);
 
+  const switchChapterSession = useCallback((nextChapterId: string) => {
+    batchCancelRef.current = true;
+    chapterIdRef.current = nextChapterId;
+    setChapterId(nextChapterId);
+    setBatchProgress(null);
+    setBatchSummary(null);
+    setPendingLangWarning(null);
+  }, []);
+
   const handleLoadSamplePage = useCallback(async () => {
     const sample = generateSampleMangaPage(960, 1360);
     const demoPage = createChapterPage('demo-manga-01.png', sample.dataUrl, {
@@ -241,12 +282,12 @@ export function App() {
     });
     const nextPages = [demoPage];
     revokeUnusedObjectUrls(pagesRef.current, nextPages);
-    setChapterId(generateChapterId());
+    switchChapterSession(generateChapterId());
     setPages(nextPages);
     setActivePageIndex(0);
     setSelectedBubbleId(null);
     showToast('Página de ejemplo japonesa cargada. Pulsa "Pipeline IA" para maquetarla.');
-  }, [showToast]);
+  }, [showToast, switchChapterSession]);
 
   const applyRestoredChapter = useCallback(
     (session: ChapterProjectSession, toastMsg?: string, toastType: 'info' | 'error' = 'info') => {
@@ -263,14 +304,14 @@ export function App() {
       }
 
       revokeUnusedObjectUrls(pagesRef.current, session.pages);
-      setChapterId(session.chapterId || generateChapterId());
+      switchChapterSession(session.chapterId || generateChapterId());
       setPages(session.pages);
       const safeIdx = Math.max(0, Math.min(session.pages.length - 1, session.activePageIndex));
       setActivePageIndex(safeIdx);
       setSelectedBubbleId(session.pages[safeIdx]?.balloons[0]?.id ?? null);
       if (toastMsg) showToast(toastMsg, toastType);
     },
-    [showToast],
+    [showToast, switchChapterSession],
   );
 
   const applyTesterConfigPayload = useCallback(
@@ -767,7 +808,7 @@ export function App() {
 
         if (mode === 'replace') {
           revokeUnusedObjectUrls(pagesRef.current, newPages);
-          setChapterId(generateChapterId());
+          switchChapterSession(generateChapterId());
           setPages(newPages);
           setActivePageIndex(0);
           setSelectedBubbleId(null);
@@ -793,7 +834,7 @@ export function App() {
         );
       }
     },
-    [showToast],
+    [showToast, switchChapterSession],
   );
 
   // Keyboard shortcuts (V/Esc=select, N/B=draw-bubble, P=brush, H=pan, PageUp/PageDown=pages, Ctrl+Z=undo, Delete=remove bubble)
@@ -888,7 +929,9 @@ export function App() {
     (id: string, nextBox: BoundingBox) => {
       updateActivePage((page) => ({
         ...page,
-        balloons: page.balloons.map((b) => (b.id === id ? { ...b, bbox: nextBox } : b)),
+        balloons: page.balloons.map((b) =>
+          b.id === id ? { ...b, bbox: nextBox, manuallyEdited: true } : b,
+        ),
       }));
     },
     [updateActivePage],
@@ -910,6 +953,7 @@ export function App() {
         layerId: isFreeTextLayer ? activeLayerSpec.id : undefined,
         sourceText: autoOcrOnDraw ? 'Leyendo OCR...' : '',
         translatedText: isFreeTextLayer && !autoOcrOnDraw ? '¡SFX!' : '',
+        manuallyEdited: true,
         visible: true,
       };
 
@@ -1016,7 +1060,9 @@ export function App() {
     (id: string, patch: Partial<MangaBubble>) => {
       updateActivePage((page) => ({
         ...page,
-        balloons: page.balloons.map((b) => (b.id === id ? { ...b, ...patch } : b)),
+        balloons: page.balloons.map((b) =>
+          b.id === id ? { ...b, ...patch, manuallyEdited: true } : b,
+        ),
       }));
     },
     [updateActivePage],
@@ -1246,6 +1292,7 @@ export function App() {
   const handleAutoDetectPage = useCallback(async () => {
     if (!activePage || !baseImage) return;
     const pageId = activePage.id;
+    const runChapterId = chapterIdRef.current;
     try {
       setPipelineProgress({
         stage: 'ocr',
@@ -1256,16 +1303,24 @@ export function App() {
         await orchestratorRef.current.runAutoDetectPage(baseImage, (ev) =>
           setPipelineProgress(ev),
         );
+      if (chapterIdRef.current !== runChapterId) return;
+
+      updatePageById(pageId, (page) => {
+        const { merged } = mergeDetectedBubblesPreservingExisting(page.balloons, detected);
+        return {
+          ...page,
+          balloons: merged,
+          isSamplePage: false,
+          ocrReadStatus: 'done',
+          ocrReadError: undefined,
+        };
+      });
+
       if (detected.length === 0) {
-        showToast('No se detectaron regiones de texto con los filtros actuales.', 'error');
+        showToast('Página marcada como leída (0 regiones detectadas con los filtros actuales).');
         return;
       }
-      updatePageById(pageId, (page) => ({
-        ...page,
-        balloons: detected,
-        isSamplePage: false,
-      }));
-      setSelectedBubbleId(detected[0]?.id ?? null);
+      setSelectedBubbleId((curr) => curr ?? detected[0]?.id ?? null);
       const wmNote =
         skippedWatermarks > 0 ? ` (${skippedWatermarks} marca(s) de agua ignoradas)` : '';
       showToast(`Auto-Detector encontró y leyó ${detected.length} regiones${wmNote}.`);
@@ -1276,6 +1331,176 @@ export function App() {
       setPipelineProgress(null);
     }
   }, [activePage, baseImage, showToast, updatePageById]);
+
+  const executeChapterBatchRead = useCallback(
+    async (mode: ChapterBatchReadMode, targetPageIds?: string[]) => {
+      if (batchRunningRef.current || pagesRef.current.length === 0) return;
+
+      const runChapterId = chapterIdRef.current;
+      batchRunningRef.current = true;
+      batchCancelRef.current = false;
+      setBatchSummary(null);
+
+      try {
+        const summary = await runChapterBatchRead<ChapterPage, HTMLImageElement>({
+          mode,
+          targetPageIds,
+          getLatestPages: () => pagesRef.current,
+          isChapterActive: () => chapterIdRef.current === runChapterId,
+          isCancelled: () => batchCancelRef.current,
+          loadPageImage: (page) => loadImageElement(page.rawImage),
+          releasePageImage: (img) => {
+            img.onload = null;
+            img.onerror = null;
+            img.src = '';
+          },
+          detectPage: (img) => orchestratorRef.current.runAutoDetectPage(img),
+          applyPageOutcome: (pageId, outcome) => {
+            if (chapterIdRef.current !== runChapterId) return null;
+
+            const applyToPage = (page: ChapterPage): ChapterPage => {
+              if (!outcome.ok) {
+                return {
+                  ...page,
+                  ocrReadStatus: 'failed',
+                  ocrReadError: outcome.error,
+                };
+              }
+              const { merged } = mergeDetectedBubblesPreservingExisting(
+                page.balloons,
+                outcome.detectedBubbles,
+              );
+              return {
+                ...page,
+                balloons: merged,
+                isSamplePage: false,
+                ocrReadStatus: 'done',
+                ocrReadError: undefined,
+              };
+            };
+
+            const nextSnapshot = pagesRef.current.map((p) =>
+              p.id === pageId ? applyToPage(p) : p,
+            );
+            pagesRef.current = nextSnapshot;
+            setPages((prev) => prev.map((p) => (p.id === pageId ? applyToPage(p) : p)));
+            return nextSnapshot;
+          },
+          saveChapterAfterPage: async (pagesSnapshot) => {
+            if (chapterIdRef.current !== runChapterId) return;
+            const now = new Date().toISOString();
+            const res = await saveActiveChapterToIdb({
+              version: 2,
+              chapterId: runChapterId,
+              savedAt: now,
+              chapterTitle: activeProfileRef.current.seriesTitle,
+              profileId: activeProfileRef.current.id,
+              profileSnapshot: activeProfileRef.current,
+              activePageIndex: activePageIndexRef.current,
+              pages: pagesSnapshot,
+            });
+            if (chapterIdRef.current !== runChapterId) return;
+            if (res.ok) {
+              setSessionSavedAt(new Date(now).toLocaleTimeString());
+            } else {
+              errorMonitor.report({
+                level: 'error',
+                source: 'system',
+                message: `Error guardando progreso de lectura por capítulo: ${res.error}`,
+              });
+            }
+          },
+          onProgress: (prog) => {
+            if (chapterIdRef.current === runChapterId) {
+              setBatchProgress(prog);
+            }
+          },
+        });
+
+        if (chapterIdRef.current !== runChapterId || summary.abortedByChapterChange) {
+          return;
+        }
+
+        const shouldShowModal =
+          summary.failedPages.length > 0 ||
+          summary.partialManualPages.length > 0 ||
+          summary.zeroBubblePages.length > 0 ||
+          summary.cancelled;
+
+        if (shouldShowModal) {
+          setBatchSummary(summary);
+        }
+
+        if (summary.cancelled) {
+          showToast(
+            `Lectura cancelada (${summary.newlyReadCount} páginas guardadas; puedes continuar luego).`,
+          );
+        } else if (summary.newlyReadCount === 0 && summary.failedPages.length === 0) {
+          if (summary.partialManualPages.length > 0) {
+            showToast(
+              `Hay ${summary.partialManualPages.length} página(s) con globos manuales sin leer completas. Revísalas en el resumen.`,
+            );
+          } else {
+            showToast('Todas las páginas del capítulo ya estaban leídas.');
+          }
+        } else {
+          const failNote =
+            summary.failedPages.length > 0
+              ? ` · ${summary.failedPages.length} fallida(s)`
+              : '';
+          showToast(
+            `Lectura del capítulo completada: ${summary.newlyReadCount} leídas · ${summary.skippedCount} omitidas${failNote}.`,
+            summary.failedPages.length > 0 ? 'error' : 'info',
+          );
+        }
+      } finally {
+        batchRunningRef.current = false;
+        if (chapterIdRef.current === runChapterId) {
+          setBatchProgress(null);
+        }
+      }
+    },
+    [showToast],
+  );
+
+  const requestChapterBatchRead = useCallback(
+    (mode: ChapterBatchReadMode, targetPageIds?: string[]) => {
+      if (batchRunningRef.current || pagesRef.current.length === 0) return;
+
+      const effectiveLang =
+        aiConfig.sourceLang === 'ja' || aiConfig.sourceLang === 'ko'
+          ? aiConfig.sourceLang
+          : aiConfig.sourceLang === 'auto' &&
+              (activeProfile.sourceLang === 'ja' || activeProfile.sourceLang === 'ko')
+            ? activeProfile.sourceLang
+            : null;
+
+      if (effectiveLang) {
+        setPendingLangWarning({ lang: effectiveLang, mode, targetPageIds });
+        return;
+      }
+
+      void executeChapterBatchRead(mode, targetPageIds);
+    },
+    [activeProfile.sourceLang, aiConfig.sourceLang, executeChapterBatchRead],
+  );
+
+  const handleCancelChapterBatchRead = useCallback(() => {
+    batchCancelRef.current = true;
+    setBatchProgress((prev) => (prev ? { ...prev, cancelling: true } : prev));
+  }, []);
+
+  const handleOpenBatchAuditSummary = useCallback(() => {
+    setBatchSummary(
+      buildChapterReadAuditSummary(pagesRef.current, {
+        mode: 'unread-empty',
+        newlyReadCount: 0,
+        skippedCount: 0,
+        cancelled: false,
+        abortedByChapterChange: false,
+      }),
+    );
+  }, []);
 
   const handleCleanSingleBubble = useCallback(
     async (bubble: MangaBubble) => {
@@ -1604,6 +1829,16 @@ export function App() {
         onRunAutoDetect={
           isNativeDetectorOcrAvailable() ? () => void handleAutoDetectPage() : undefined
         }
+        onRunAutoDetectChapter={
+          isNativeDetectorOcrAvailable()
+            ? () => requestChapterBatchRead('unread-empty')
+            : undefined
+        }
+        isBatchReadingChapter={batchProgress !== null}
+        chapterUnreadSummaryCount={chapterReviewCount}
+        onOpenBatchSummary={
+          isNativeDetectorOcrAvailable() ? handleOpenBatchAuditSummary : undefined
+        }
         onRunFullPipeline={() => void handleRunFullPipeline()}
         onOpenAIConfig={() => setAiModalOpen(true)}
         onOpenShareTester={() => setShareTesterOpen(true)}
@@ -1622,6 +1857,34 @@ export function App() {
         onImportProject={(file) => void handleImportProject(file)}
         sessionSavedAt={sessionSavedAt}
       />
+
+      {/* Batch Chapter Read Progress Ribbon (with Cancel, non-blocking for live editing) */}
+      {batchProgress && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-teal-800/70 bg-teal-950/50 px-4 py-1.5 text-xs text-teal-100">
+          <span className="truncate">
+            {batchProgress.cancelling
+              ? `Cancelando tras terminar página ${batchProgress.currentPageNumber}/${batchProgress.totalPages} (${batchProgress.fileName})...`
+              : `Detectando y leyendo capítulo: página ${batchProgress.currentPageNumber}/${batchProgress.totalPages} (${batchProgress.fileName}) · ${batchProgress.readCount} leídas · ${batchProgress.skippedCount} omitidas${batchProgress.failedCount > 0 ? ` · ${batchProgress.failedCount} fallidas` : ''}`}
+          </span>
+          <div className="flex shrink-0 items-center gap-2.5">
+            <div className="h-1.5 w-32 overflow-hidden rounded-full bg-teal-950">
+              <div
+                className="h-full bg-teal-400 transition-all duration-300"
+                style={{ width: `${batchProgress.percent}%` }}
+              />
+            </div>
+            <span className="font-mono text-[11px]">{batchProgress.percent}%</span>
+            <button
+              type="button"
+              disabled={batchProgress.cancelling}
+              onClick={handleCancelChapterBatchRead}
+              className="rounded border border-rose-500/50 bg-rose-600/20 px-2 py-0.5 text-[11px] font-medium text-rose-200 transition hover:bg-rose-600/35 disabled:opacity-50"
+            >
+              {batchProgress.cancelling ? 'Cancelando...' : 'Cancelar'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Pipeline / ZIP Progress Ribbon */}
       {pipelineProgress && (
@@ -1785,6 +2048,63 @@ export function App() {
         onClose={() => setDesktopPickerState((s) => ({ ...s, open: false }))}
         onSelectFiles={(files) => void handleUploadBatchImages(files, desktopPickerState.mode)}
       />
+
+      {/* Chapter Batch Read Summary Modal (Failed / Partial Manual / 0-Bubble Pages) */}
+      <ChapterBatchSummaryModal
+        summary={batchSummary}
+        isBatchRunning={batchProgress !== null}
+        onClose={() => setBatchSummary(null)}
+        onSelectPage={handleSelectPage}
+        onRetryFailed={(ids) => {
+          setBatchSummary(null);
+          requestChapterBatchRead('retry-failed', ids);
+        }}
+        onCompletePartial={(ids) => {
+          setBatchSummary(null);
+          requestChapterBatchRead('complete-partial', ids);
+        }}
+        onRereadSinglePage={(pageId) => {
+          setBatchSummary(null);
+          requestChapterBatchRead('single-reread', [pageId]);
+        }}
+      />
+
+      {/* Pre-start Warning for Japanese / Korean Local OCR */}
+      {pendingLangWarning && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-xl border border-amber-500/40 bg-zinc-950 p-4 shadow-2xl">
+            <h3 className="text-sm font-semibold text-amber-200">
+              Aviso: OCR local en {pendingLangWarning.lang === 'ja' ? 'Japonés' : 'Coreano'}
+            </h3>
+            <p className="mt-2 text-xs leading-relaxed text-zinc-300">
+              El OCR local actual todavía lee mal textos en{' '}
+              <strong>{pendingLangWarning.lang === 'ja' ? 'japonés' : 'coreano'}</strong> (la
+              mejora específica para estos idiomas está pendiente). Se detectarán las cajas de los
+              globos, pero es probable que debas corregir o releer varios textos.
+            </p>
+            <div className="mt-4 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingLangWarning(null)}
+                className="rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const req = pendingLangWarning;
+                  setPendingLangWarning(null);
+                  void executeChapterBatchRead(req.mode, req.targetPageIds);
+                }}
+                className="rounded-md bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500"
+              >
+                Continuar de todos modos
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Toast Notification */}
       {toast && (

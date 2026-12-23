@@ -158,6 +158,8 @@ export interface MangaBubble {
   fontScale?: number;
   /** Optional custom text/SFX layer ID this bubble belongs to (defaults to built-in typesetting layer) */
   layerId?: string;
+  /** True when the user created, moved, resized, or edited this bubble manually (protected from batch overwrite) */
+  manuallyEdited?: boolean;
   locked?: boolean;
   visible?: boolean;
 }

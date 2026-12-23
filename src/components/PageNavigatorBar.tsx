@@ -83,15 +83,28 @@ export function PageNavigatorBar({
       <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto py-0.5">
         {pages.map((page, idx) => {
           const isCurrent = idx === activePageIndex;
+          const status = page.ocrReadStatus ?? 'unread';
+          const statusLabel =
+            status === 'failed'
+              ? `Error OCR: ${page.ocrReadError || 'falló lectura'}`
+              : status === 'done'
+                ? page.balloons.length === 0
+                  ? 'Leída (0 globos)'
+                  : 'Leída'
+                : page.balloons.length > 0
+                  ? 'Con globos manuales (sin leer completa)'
+                  : 'Sin leer';
           return (
             <div
               key={page.id}
               onClick={() => onSelectPage(idx)}
-              title={`${idx + 1}. ${page.fileName} (${page.balloons.length} globos)`}
+              title={`${idx + 1}. ${page.fileName} (${page.balloons.length} globos · ${statusLabel})`}
               className={`group relative flex h-10 w-8 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded border transition ${
                 isCurrent
                   ? 'border-indigo-500 ring-1 ring-indigo-500/60'
-                  : 'border-zinc-800 opacity-75 hover:border-zinc-600 hover:opacity-100'
+                  : status === 'failed'
+                    ? 'border-rose-500/70 opacity-90 hover:border-rose-400'
+                    : 'border-zinc-800 opacity-75 hover:border-zinc-600 hover:opacity-100'
               }`}
             >
               {page.rawImage && (
@@ -108,6 +121,26 @@ export function PageNavigatorBar({
                 <span className="absolute top-0.5 left-0.5 rounded-full bg-indigo-600 px-1 text-[8px] font-bold text-white">
                   {page.balloons.length}
                 </span>
+              )}
+              {status === 'failed' && (
+                <span
+                  aria-label="Página fallida"
+                  className="absolute right-0.5 bottom-3.5 h-2 w-2 rounded-full bg-rose-500 ring-1 ring-black/80"
+                />
+              )}
+              {status === 'done' && (
+                <span
+                  aria-label={page.balloons.length === 0 ? 'Leída con 0 globos' : 'Página leída'}
+                  className={`absolute right-0.5 bottom-3.5 h-2 w-2 rounded-full ring-1 ring-black/80 ${
+                    page.balloons.length === 0 ? 'bg-amber-400' : 'bg-emerald-400'
+                  }`}
+                />
+              )}
+              {status === 'unread' && page.balloons.length > 0 && (
+                <span
+                  aria-label="Con globos manuales sin leer completa"
+                  className="absolute right-0.5 bottom-3.5 h-2 w-2 rounded-full border border-amber-300 bg-amber-950/90"
+                />
               )}
               {pages.length > 1 && (
                 <button
