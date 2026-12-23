@@ -18,6 +18,7 @@ import { ProfileManagerModal } from './components/ProfileManagerModal';
 import { RightDockPanel } from './components/RightDockPanel';
 import { ShareTesterModal } from './components/ShareTesterModal';
 import { ToolsSidebar } from './components/ToolsSidebar';
+import { TranslationFailureModal } from './components/TranslationFailureModal';
 import type {
   CanvasToolMode,
   IRenderDriver,
@@ -43,6 +44,10 @@ import {
   type ChapterBatchReadMode,
   type ChapterBatchRunSummary,
 } from './core/engine/chapter-batch-ocr';
+import {
+  buildTranslationFailureReport,
+  type TranslationFailureReport,
+} from './core/engine/translation-failure-report';
 import {
   BUILTIN_LAYER_IDS,
   createCustomLayer,
@@ -201,6 +206,8 @@ export function App() {
     chapterId: string;
     record: AiImportUndoRecord;
   } | null>(null);
+  const [translationFailureReport, setTranslationFailureReport] =
+    useState<TranslationFailureReport | null>(null);
   const batchCancelRef = useRef<boolean>(false);
   const batchRunningRef = useRef<boolean>(false);
   const [desktopPickerState, setDesktopPickerState] = useState<{
@@ -297,6 +304,7 @@ export function App() {
     setPendingAiExport(null);
     setAiImportModalOpen(false);
     setLastAiImportUndo(null);
+    setTranslationFailureReport(null);
   }, []);
 
   const handleLoadSamplePage = useCallback(async () => {
@@ -1448,13 +1456,22 @@ export function App() {
     if (!activePage || !baseImage || !baseImageDataUrl) return;
     const pageId = activePage.id;
     try {
-      const { bubbles: nextBubbles, inpaintedUrl } = await orchestratorRef.current.runFullPipeline(
+      const {
+        bubbles: nextBubbles,
+        inpaintedUrl,
+        translationError,
+      } = await orchestratorRef.current.runFullPipeline(
         baseImage,
         baseImageDataUrl,
         activeProfile,
         bubbles,
         isSamplePage,
         (ev) => setPipelineProgress(ev),
+      );
+      const updatedPagesSnapshot = pagesRef.current.map((page) =>
+        page.id === pageId
+          ? { ...page, balloons: nextBubbles, inpaintedImage: inpaintedUrl }
+          : page,
       );
       updatePageById(pageId, (page) => ({
         ...page,
@@ -1463,6 +1480,34 @@ export function App() {
       }));
       setSelectedBubbleId(nextBubbles[0]?.id ?? null);
       setToolMode('select');
+
+      if (translationError) {
+        const failureReport = buildTranslationFailureReport({
+          pages: updatedPagesSnapshot,
+          activePageId: pageId,
+          operationLabel: 'Pipeline IA (etapa de traducción)',
+          rawError: translationError,
+          preservedLocalWork: true,
+        });
+        if (failureReport) {
+          setTranslationFailureReport(failureReport);
+        }
+        return;
+      }
+
+      if (aiConfig.mode !== 'local-demo') {
+        const partialReport = buildTranslationFailureReport({
+          pages: updatedPagesSnapshot,
+          activePageId: pageId,
+          operationLabel: 'Pipeline IA (página actual)',
+          preservedLocalWork: true,
+        });
+        if (partialReport) {
+          setTranslationFailureReport(partialReport);
+          return;
+        }
+      }
+
       const skippedUnsafe = orchestratorRef.current.getLastSkippedUnsafeBubbleIds();
       if (skippedUnsafe.length > 0) {
         showToast(
@@ -1473,14 +1518,25 @@ export function App() {
         showToast(`Pipeline completado: ${nextBubbles.length} globos limpios y autoajustados.`);
       }
     } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : 'Error al ejecutar el pipeline de IA.',
-        'error',
-      );
+      const failureReport = buildTranslationFailureReport({
+        pages: pagesRef.current,
+        activePageId: pageId,
+        operationLabel: 'Pipeline IA (página actual)',
+        rawError: err,
+        preservedLocalWork: false,
+      });
+      if (failureReport) {
+        setTranslationFailureReport(failureReport);
+      } else {
+        showToast(
+          err instanceof Error ? err.message : 'Error al ejecutar el pipeline de IA.',
+          'error',
+        );
+      }
     } finally {
       setPipelineProgress(null);
     }
-  }, [activePage, baseImage, baseImageDataUrl, activeProfile, bubbles, isSamplePage, showToast, updatePageById]);
+  }, [activePage, baseImage, baseImageDataUrl, activeProfile, aiConfig.mode, bubbles, isSamplePage, showToast, updatePageById]);
 
   const handleAutoDetectPage = useCallback(async () => {
     if (!activePage || !baseImage) return;
@@ -1734,14 +1790,23 @@ export function App() {
   const handleRereadBubblesWithGemini = useCallback(
     async (targets: MangaBubble[]) => {
       if (!activePage || !baseImage || targets.length === 0) return;
+      const pageId = activePage.id;
+      const targetIds = targets.map((t) => t.id);
       if (!aiConfig.geminiApiKey.trim()) {
-        showToast(
-          'Configura tu API Key de Gemini en Pipeline IA para releer globos con Gemini.',
-          'error',
-        );
+        const failureReport = buildTranslationFailureReport({
+          pages: pagesRef.current,
+          activePageId: pageId,
+          operationLabel: `Releer ${targets.length} globo(s) con Gemini`,
+          rawError: new Error(
+            'Configura tu API Key de Gemini en Ajustes IA para releer globos con Gemini.',
+          ),
+          targetBubbleIds: targetIds,
+        });
+        if (failureReport) {
+          setTranslationFailureReport(failureReport);
+        }
         return;
       }
-      const pageId = activePage.id;
       try {
         setPipelineProgress({
           stage: 'ocr',
@@ -1755,7 +1820,16 @@ export function App() {
           (ev) => setPipelineProgress(ev),
         );
         if (patches.size === 0) {
-          showToast('Gemini no devolvió cambios para los globos seleccionados.', 'error');
+          const failureReport = buildTranslationFailureReport({
+            pages: pagesRef.current,
+            activePageId: pageId,
+            operationLabel: `Releer ${targets.length} globo(s) con Gemini`,
+            rawError: new Error('Gemini no devolvió cambios para los globos seleccionados.'),
+            targetBubbleIds: targetIds,
+          });
+          if (failureReport) {
+            setTranslationFailureReport(failureReport);
+          }
           return;
         }
         updatePageById(pageId, (page) => ({
@@ -1769,9 +1843,20 @@ export function App() {
           `Gemini releyó ${patches.size} globo${patches.size === 1 ? '' : 's'} correctamente.`,
         );
       } catch (err) {
-        const message =
-          err instanceof Error ? err.message : 'Error al releer con Gemini Vision.';
-        showToast(message, 'error');
+        const failureReport = buildTranslationFailureReport({
+          pages: pagesRef.current,
+          activePageId: pageId,
+          operationLabel: `Releer ${targets.length} globo(s) con Gemini`,
+          rawError: err,
+          targetBubbleIds: targetIds,
+        });
+        if (failureReport) {
+          setTranslationFailureReport(failureReport);
+        } else {
+          const message =
+            err instanceof Error ? err.message : 'Error al releer con Gemini Vision.';
+          showToast(message, 'error');
+        }
       } finally {
         setPipelineProgress(null);
       }
@@ -1847,16 +1932,43 @@ export function App() {
             activeProfile,
             (ev) => setPipelineProgress(ev),
           );
+          const updatedPagesSnapshot = pagesRef.current.map((page) =>
+            page.id === pageId ? { ...page, balloons: translated } : page,
+          );
           updatePageById(pageId, (page) => ({ ...page, balloons: translated }));
+
+          if (aiConfig.mode !== 'local-demo') {
+            const partialReport = buildTranslationFailureReport({
+              pages: updatedPagesSnapshot,
+              activePageId: pageId,
+              operationLabel: 'Traducir página actual',
+            });
+            if (partialReport) {
+              setTranslationFailureReport(partialReport);
+              return;
+            }
+          }
           showToast('Traducción completada con roles y glosario de la serie.');
         }
       } catch (err) {
+        if (stage === 'translate') {
+          const failureReport = buildTranslationFailureReport({
+            pages: pagesRef.current,
+            activePageId: pageId,
+            operationLabel: 'Traducir página actual',
+            rawError: err,
+          });
+          if (failureReport) {
+            setTranslationFailureReport(failureReport);
+            return;
+          }
+        }
         showToast(err instanceof Error ? err.message : 'Error en etapa de IA.', 'error');
       } finally {
         setPipelineProgress(null);
       }
     },
-    [activePage, baseImage, baseImageDataUrl, bubbles, activeProfile, isSamplePage, showToast, updatePageById],
+    [activePage, baseImage, baseImageDataUrl, bubbles, activeProfile, aiConfig.mode, isSamplePage, showToast, updatePageById],
   );
 
   // Export PNG (single page), ZIP (full chapter), Project (.mtyper.json)
@@ -2266,6 +2378,20 @@ export function App() {
         onRereadSinglePage={(pageId) => {
           setBatchSummary(null);
           requestChapterBatchRead('single-reread', [pageId]);
+        }}
+      />
+
+      {/* Translation API Failure / Incomplete Translation Notice Modal */}
+      <TranslationFailureModal
+        report={translationFailureReport}
+        onClose={() => setTranslationFailureReport(null)}
+        onOpenAiSettings={() => {
+          setTranslationFailureReport(null);
+          setAiModalOpen(true);
+        }}
+        onExportOnlyPending={() => {
+          setTranslationFailureReport(null);
+          handleRequestExportForAi(true);
         }}
       />
 
