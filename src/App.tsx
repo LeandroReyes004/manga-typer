@@ -6,11 +6,10 @@ import {
   type ScriptExportFormat,
   type ScriptExportScope,
 } from './components/EditorToolbar';
-import { InspectorPanel } from './components/InspectorPanel';
-import { LayersPanel } from './components/LayersPanel';
 import { MangaCanvas } from './components/MangaCanvas';
 import { PageNavigatorBar } from './components/PageNavigatorBar';
 import { ProfileManagerModal } from './components/ProfileManagerModal';
+import { RightDockPanel } from './components/RightDockPanel';
 import { ShareTesterModal } from './components/ShareTesterModal';
 import type {
   CanvasToolMode,
@@ -1551,32 +1550,8 @@ export function App() {
         </div>
       )}
 
-      {/* Main 3-column Studio Workspace */}
-      <div className="flex min-h-0 flex-1">
-        <LayersPanel
-          layers={layers}
-          activeLayerId={activeLayerId}
-          hasInpaintedLayer={Boolean(inpaintedImage)}
-          onSelectLayer={handleSelectLayer}
-          onAddLayer={handleAddLayer}
-          onDeleteLayer={handleDeleteLayer}
-          onMoveLayer={handleMoveLayer}
-          onUpdateLayer={handleUpdateLayer}
-          renderedBubbles={renderedBubbles}
-          selectedBubbleId={selectedBubbleId}
-          onSelectBubble={setSelectedBubbleId}
-          onToggleBubbleVisible={handleToggleBubbleVisible}
-          onToggleBubbleLocked={handleToggleBubbleLocked}
-          onDeleteBubble={handleDeleteBubble}
-          onAddQuickBubble={handleAddQuickBubble}
-          onRereadUncertainWithGemini={() =>
-            void handleRereadBubblesWithGemini(
-              bubbles.filter((b) => b.ocrStatus === 'uncertain'),
-            )
-          }
-          isRereadingWithGemini={pipelineProgress?.stage === 'ocr'}
-        />
-
+      {/* Main Studio Workspace: Canvas + Unified Collapsible Right Dock */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
         <MangaCanvas
           baseImage={baseImage}
           inpaintedImage={inpaintedImage}
@@ -1597,24 +1572,48 @@ export function App() {
           onDriverReady={handleDriverReady}
         />
 
-        <InspectorPanel
-          profile={activeProfile}
-          selectedPayload={selectedPayload}
-          resolvedFonts={resolvedFonts}
-          localFontScan={localFontScan}
-          localFontsSupported={fontResolver.isLocalFontAccessSupported()}
-          onScanLocalFonts={() => void handleScanLocalFonts()}
-          onUpdateBubble={handleUpdateBubble}
-          onCleanSingleBubble={(bubble) => void handleCleanSingleBubble(bubble)}
-          isCleaningSingleBubble={pipelineProgress?.stage === 'inpaint'}
-          onRereadBubbleWithGemini={(bubble) => void handleRereadBubblesWithGemini([bubble])}
-          isRereadingWithGemini={pipelineProgress?.stage === 'ocr'}
-          onUpdateProfileStyle={handleUpdateProfileStyle}
-          onUpdateProfileFont={handleUpdateProfileFont}
-          onDuplicateProfile={handleDuplicateProfile}
-          onOpenProfileEditor={() => setProfileModalState({ open: true, mode: 'edit' })}
-          onExportProfileJson={() => handleExportProfileJson(activeProfile)}
-          onImportProfileJson={(file) => void handleImportProfileJson(file)}
+        <RightDockPanel
+          inspectorProps={{
+            profile: activeProfile,
+            selectedPayload,
+            resolvedFonts,
+            localFontScan,
+            localFontsSupported: fontResolver.isLocalFontAccessSupported(),
+            onScanLocalFonts: () => void handleScanLocalFonts(),
+            onUpdateBubble: handleUpdateBubble,
+            onCleanSingleBubble: (bubble) => void handleCleanSingleBubble(bubble),
+            isCleaningSingleBubble: pipelineProgress?.stage === 'inpaint',
+            onRereadBubbleWithGemini: (bubble) => void handleRereadBubblesWithGemini([bubble]),
+            isRereadingWithGemini: pipelineProgress?.stage === 'ocr',
+            onUpdateProfileStyle: handleUpdateProfileStyle,
+            onUpdateProfileFont: handleUpdateProfileFont,
+            onDuplicateProfile: handleDuplicateProfile,
+            onOpenProfileEditor: () => setProfileModalState({ open: true, mode: 'edit' }),
+            onExportProfileJson: () => handleExportProfileJson(activeProfile),
+            onImportProfileJson: (file) => void handleImportProfileJson(file),
+          }}
+          layersProps={{
+            layers,
+            activeLayerId,
+            hasInpaintedLayer: Boolean(inpaintedImage),
+            onSelectLayer: handleSelectLayer,
+            onAddLayer: handleAddLayer,
+            onDeleteLayer: handleDeleteLayer,
+            onMoveLayer: handleMoveLayer,
+            onUpdateLayer: handleUpdateLayer,
+            renderedBubbles,
+            selectedBubbleId,
+            onSelectBubble: setSelectedBubbleId,
+            onToggleBubbleVisible: handleToggleBubbleVisible,
+            onToggleBubbleLocked: handleToggleBubbleLocked,
+            onDeleteBubble: handleDeleteBubble,
+            onAddQuickBubble: handleAddQuickBubble,
+            onRereadUncertainWithGemini: () =>
+              void handleRereadBubblesWithGemini(
+                bubbles.filter((b) => b.ocrStatus === 'uncertain'),
+              ),
+            isRereadingWithGemini: pipelineProgress?.stage === 'ocr',
+          }}
         />
       </div>
 
