@@ -1473,6 +1473,17 @@ export function App() {
     [applyRestoredChapter, showToast],
   );
 
+  const handleZoomBy = useCallback((factor: number) => {
+    const driver = driverRef.current;
+    if (!driver) return;
+    const current = driver.getViewport();
+    driver.setViewport({ scale: current.scale * factor });
+  }, []);
+
+  const handleZoomFit = useCallback(() => {
+    driverRef.current?.fitToContainer();
+  }, []);
+
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-zinc-950 text-zinc-100">
       <EditorToolbar
@@ -1523,22 +1534,6 @@ export function App() {
         onImportProject={(file) => void handleImportProject(file)}
         sessionSavedAt={sessionSavedAt}
       />
-
-      {/* Multi-Page Chapter Strip */}
-      {pages.length > 0 && (
-        <PageNavigatorBar
-          pages={pages}
-          activePageIndex={activePageIndex}
-          onSelectPage={handleSelectPage}
-          onAddPages={(files) => void handleUploadBatchImages(files, 'append')}
-          onOpenDesktopPicker={
-            typeof window !== 'undefined' && window.mangaTyperDesktop?.listDir
-              ? () => setDesktopPickerState({ open: true, mode: 'append' })
-              : undefined
-          }
-          onRemovePage={handleRemovePage}
-        />
-      )}
 
       {/* Pipeline / ZIP Progress Ribbon */}
       {pipelineProgress && (
@@ -1591,7 +1586,6 @@ export function App() {
           renderedBubbles={renderedBubbles}
           selectedBubbleId={selectedBubbleId}
           toolMode={toolMode}
-          viewport={viewport}
           onViewportChange={setViewport}
           onSelectBubble={setSelectedBubbleId}
           onUpdateBubbleBox={handleUpdateBubbleBox}
@@ -1623,6 +1617,25 @@ export function App() {
           onImportProfileJson={(file) => void handleImportProfileJson(file)}
         />
       </div>
+
+      {/* Unified Bottom Bar: Pages + Zoom + Saved Status + Diagnostics */}
+      <PageNavigatorBar
+        pages={pages}
+        activePageIndex={activePageIndex}
+        zoomScale={viewport.scale}
+        sessionSavedAt={sessionSavedAt}
+        onSelectPage={handleSelectPage}
+        onAddPages={(files) => void handleUploadBatchImages(files, 'append')}
+        onOpenDesktopPicker={
+          typeof window !== 'undefined' && window.mangaTyperDesktop?.listDir
+            ? () => setDesktopPickerState({ open: true, mode: 'append' })
+            : undefined
+        }
+        onRemovePage={handleRemovePage}
+        onZoomOut={() => handleZoomBy(0.85)}
+        onZoomIn={() => handleZoomBy(1.18)}
+        onZoomFit={handleZoomFit}
+      />
 
       <AIPipelineModal
         open={aiModalOpen}
@@ -1683,7 +1696,7 @@ export function App() {
       {/* Toast Notification */}
       {toast && (
         <div
-          className={`fixed bottom-16 left-1/2 z-50 -translate-x-1/2 rounded-full border px-4 py-1.5 text-xs font-medium shadow-xl backdrop-blur ${
+          className={`fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full border px-4 py-1.5 text-xs font-medium shadow-xl backdrop-blur ${
             toast.type === 'error'
               ? 'border-rose-500/40 bg-rose-950/90 text-rose-200'
               : 'border-zinc-700 bg-zinc-900/95 text-zinc-100'

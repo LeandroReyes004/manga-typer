@@ -1,38 +1,54 @@
 import {
+  Check,
   ChevronLeft,
   ChevronRight,
   ImagePlus,
+  Maximize2,
   Trash2,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import type { ChapterPage } from '../services/project-session-storage';
+import { DiagnosticsMonitor } from './DiagnosticsMonitor';
 
 interface PageNavigatorBarProps {
   pages: ChapterPage[];
   activePageIndex: number;
+  zoomScale: number;
+  sessionSavedAt: string | null;
   onSelectPage: (index: number) => void;
   onAddPages: (files: File[]) => void;
   onOpenDesktopPicker?: () => void;
   onRemovePage: (index: number) => void;
+  onZoomOut: () => void;
+  onZoomIn: () => void;
+  onZoomFit: () => void;
 }
 
 export function PageNavigatorBar({
   pages,
   activePageIndex,
+  zoomScale,
+  sessionSavedAt,
   onSelectPage,
   onAddPages,
   onOpenDesktopPicker,
   onRemovePage,
+  onZoomOut,
+  onZoomIn,
+  onZoomFit,
 }: PageNavigatorBarProps) {
   const total = pages.length;
   const activePage = pages[activePageIndex];
+  const displayIndex = total > 0 ? activePageIndex + 1 : 0;
 
   return (
-    <div className="flex shrink-0 items-center gap-2 border-b border-zinc-800/90 bg-zinc-950/90 px-3 py-1.5">
+    <footer className="flex shrink-0 items-center gap-2 border-t border-zinc-800/90 bg-zinc-950/95 px-3 py-1.5">
       {/* Prev / Counter / Next */}
       <div className="flex shrink-0 items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900/90 px-1 py-0.5">
         <button
           type="button"
-          disabled={activePageIndex <= 0}
+          disabled={total === 0 || activePageIndex <= 0}
           onClick={() => onSelectPage(activePageIndex - 1)}
           title="Página anterior (PageUp)"
           className="rounded p-1 text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-35"
@@ -40,11 +56,11 @@ export function PageNavigatorBar({
           <ChevronLeft className="h-3.5 w-3.5" />
         </button>
         <span className="min-w-22 text-center font-mono text-[11px] font-semibold text-zinc-100">
-          Página {activePageIndex + 1} / {total}
+          Página {displayIndex} / {total}
         </span>
         <button
           type="button"
-          disabled={activePageIndex >= total - 1}
+          disabled={total === 0 || activePageIndex >= total - 1}
           onClick={() => onSelectPage(activePageIndex + 1)}
           title="Página siguiente (PageDown)"
           className="rounded p-1 text-zinc-300 transition hover:bg-zinc-800 disabled:opacity-35"
@@ -57,7 +73,7 @@ export function PageNavigatorBar({
       {activePage && (
         <span
           title={activePage.fileName}
-          className="hidden max-w-36 shrink-0 truncate rounded bg-zinc-900 px-2 py-1 font-mono text-[10px] text-zinc-400 md:inline"
+          className="hidden max-w-36 shrink-0 truncate rounded bg-zinc-900 px-2 py-1 font-mono text-[10px] text-zinc-400 xl:inline"
         >
           {activePage.fileName}
         </span>
@@ -142,6 +158,55 @@ export function PageNavigatorBar({
           </label>
         )}
       </div>
-    </div>
+
+      {/* Right Status Bar: Zoom + Auto-Save + System Diagnostics */}
+      <div className="flex shrink-0 items-center gap-2 border-l border-zinc-800/90 pl-2">
+        {/* Zoom controls */}
+        <div className="flex items-center gap-0.5 rounded-md border border-zinc-800 bg-zinc-900/90 p-0.5">
+          <button
+            type="button"
+            onClick={onZoomOut}
+            title="Alejar zoom"
+            className="rounded p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+          >
+            <ZoomOut className="h-3.5 w-3.5" />
+          </button>
+          <span className="min-w-10 text-center font-mono text-[11px] text-zinc-200">
+            {Math.round(zoomScale * 100)}%
+          </span>
+          <button
+            type="button"
+            onClick={onZoomIn}
+            title="Acercar zoom"
+            className="rounded p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+          >
+            <ZoomIn className="h-3.5 w-3.5" />
+          </button>
+          <div className="mx-0.5 h-3.5 w-px bg-zinc-800" />
+          <button
+            type="button"
+            onClick={onZoomFit}
+            title="Ajustar página a la pantalla"
+            className="rounded p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+          >
+            <Maximize2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        {/* Auto-save indicator */}
+        {sessionSavedAt && (
+          <div
+            title={`Sesión auto-guardada localmente a las ${sessionSavedAt}`}
+            className="hidden items-center gap-1 rounded-md border border-zinc-800/80 bg-zinc-900/60 px-2 py-1 text-[10px] text-zinc-400 lg:flex"
+          >
+            <Check className="h-3 w-3 text-emerald-400" />
+            <span>Guardado {sessionSavedAt}</span>
+          </div>
+        )}
+
+        {/* Inline System Health & Error Monitor */}
+        <DiagnosticsMonitor variant="inline" />
+      </div>
+    </footer>
   );
 }
