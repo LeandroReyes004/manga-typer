@@ -16,6 +16,7 @@ import {
   resolveTargetBrushLayer,
   type CanvasLayer,
 } from '../core/types/layers';
+import { computeFitToWidthViewport } from '../core/engine/workspace-guards';
 import type {
   BoundingBox,
   BrushConfig,
@@ -1613,6 +1614,17 @@ export class KonvaRenderDriver implements IRenderDriver {
     const offsetX = Math.round((sw - this.imageWidth * scale) / 2);
     const offsetY = Math.round((sh - this.imageHeight * scale) / 2);
     this.setViewport({ scale, offsetX, offsetY });
+  }
+
+  fitToWidth(): void {
+    if (!this.stage) return;
+    const vp = computeFitToWidthViewport(
+      this.stage.width(),
+      this.stage.height(),
+      this.imageWidth,
+      this.imageHeight,
+    );
+    this.setViewport(vp);
   }
 
   async exportImage(options: ExportOptions = {}): Promise<string> {

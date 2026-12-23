@@ -94,6 +94,7 @@ export interface IRenderDriver {
   setViewport(viewport: Partial<ViewportState>): void;
   getViewport(): ViewportState;
   fitToContainer(): void;
+  fitToWidth?(): void;
 
   /** Export the composed canvas to a data URL or serialized representation */
   exportImage(options?: ExportOptions): Promise<string>;

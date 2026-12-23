@@ -64,6 +64,12 @@ import {
   type TranslationFailureReport,
 } from './core/engine/translation-failure-report';
 import {
+  assessChapterReplaceRisk,
+  inspectScriptImportImpact,
+  type ChapterReplaceRiskSummary,
+  type ScriptImportImpactSummary,
+} from './core/engine/workspace-guards';
+import {
   BUILTIN_LAYER_IDS,
   createCustomLayer,
   createDefaultLayers,
@@ -133,6 +139,7 @@ import {
   buildTranslationScriptText,
   downloadTextArtifact,
   parseImportedScript,
+  type ScriptCorrectionEntry,
 } from './services/script-exporter';
 import {
   decodeTesterHashFromUrl,
@@ -229,6 +236,17 @@ export function App() {
   const [batchCleanSummary, setBatchCleanSummary] =
     useState<ChapterBatchCleanSummary | null>(null);
   const [pendingZipAudit, setPendingZipAudit] = useState<ZipPreExportAuditReport | null>(null);
+  const [pendingChapterReplace, setPendingChapterReplace] = useState<{
+    title: string;
+    detail: string;
+    risk: ChapterReplaceRiskSummary;
+    onConfirm: () => void;
+  } | null>(null);
+  const [pendingScriptImport, setPendingScriptImport] = useState<{
+    fileName: string;
+    entries: ScriptCorrectionEntry[];
+    impact: ScriptImportImpactSummary;
+  } | null>(null);
   const batchCancelRef = useRef<boolean>(false);
   const batchRunningRef = useRef<boolean>(false);
   const batchCleanCancelRef = useRef<boolean>(false);
@@ -333,6 +351,8 @@ export function App() {
     setBatchCleanProgress(null);
     setBatchCleanSummary(null);
     setPendingZipAudit(null);
+    setPendingChapterReplace(null);
+    setPendingScriptImport(null);
     setPendingLangWarning(null);
     setPendingAiExport(null);
     setAiImportModalOpen(false);
@@ -340,7 +360,19 @@ export function App() {
     setTranslationFailureReport(null);
   }, []);
 
-  const handleLoadSamplePage = useCallback(async () => {
+  const requestChapterReplace = useCallback(
+    (title: string, detail: string, onConfirm: () => void) => {
+      const risk = assessChapterReplaceRisk(pagesRef.current);
+      if (!risk.shouldConfirm) {
+        onConfirm();
+        return;
+      }
+      setPendingChapterReplace({ title, detail, risk, onConfirm });
+    },
+    [],
+  );
+
+  const loadSamplePageImmediate = useCallback(async () => {
     const sample = generateSampleMangaPage(960, 1360);
     const demoPage = createChapterPage('demo-manga-01.png', sample.dataUrl, {
       width: 960,
@@ -353,8 +385,18 @@ export function App() {
     setPages(nextPages);
     setActivePageIndex(0);
     setSelectedBubbleId(null);
-    showToast('Página de ejemplo japonesa cargada. Pulsa "Pipeline IA" para maquetarla.');
+    showToast('Página de ejemplo japonesa cargada. Pulsa "Todo en esta página" para maquetarla.');
   }, [showToast, switchChapterSession]);
+
+  const handleLoadSamplePage = useCallback(() => {
+    requestChapterReplace(
+      '¿Reemplazar el capítulo actual por la página Demo?',
+      'Se cerrará el capítulo abierto actualmente en el lienzo.',
+      () => {
+        void loadSamplePageImmediate();
+      },
+    );
+  }, [loadSamplePageImmediate, requestChapterReplace]);
 
   const applyRestoredChapter = useCallback(
     (session: ChapterProjectSession, toastMsg?: string, toastType: 'info' | 'error' = 'info') => {
@@ -670,6 +712,25 @@ export function App() {
     [pages, activePage, activePageIndex, activeProfile, showToast],
   );
 
+  const applyScriptEntriesImmediate = useCallback(
+    (entries: ScriptCorrectionEntry[]) => {
+      const applied = applyImportedScriptToPages(pagesRef.current, entries);
+      setPages(applied.pages);
+      const parts: string[] = [];
+      if (applied.createdCount > 0) {
+        parts.push(`${applied.createdCount} globos colocados por coordenadas`);
+      }
+      if (applied.updatedCount > 0) {
+        parts.push(`${applied.updatedCount} actualizados`);
+      }
+      if (applied.skippedCount > 0) {
+        parts.push(`${applied.skippedCount} omitidos`);
+      }
+      showToast(`Guion importado: ${parts.join(' · ') || 'sin cambios'}.`);
+    },
+    [showToast],
+  );
+
   const handleImportScript = useCallback(
     async (file: File) => {
       try {
@@ -682,24 +743,17 @@ export function App() {
           );
           return;
         }
-        const applied = applyImportedScriptToPages(pages, entries);
-        setPages(applied.pages);
-        const parts: string[] = [];
-        if (applied.createdCount > 0) {
-          parts.push(`${applied.createdCount} globos colocados por coordenadas`);
+        const impact = inspectScriptImportImpact(pagesRef.current, entries);
+        if (impact.shouldConfirm) {
+          setPendingScriptImport({ fileName: file.name, entries, impact });
+          return;
         }
-        if (applied.updatedCount > 0) {
-          parts.push(`${applied.updatedCount} actualizados`);
-        }
-        if (applied.skippedCount > 0) {
-          parts.push(`${applied.skippedCount} omitidos`);
-        }
-        showToast(`Guion importado: ${parts.join(' · ') || 'sin cambios'}.`);
+        applyScriptEntriesImmediate(entries);
       } catch {
         showToast('Error al leer el archivo de guion.', 'error');
       }
     },
-    [activeProfile, pages, showToast],
+    [activeProfile, applyScriptEntriesImmediate, showToast],
   );
 
   // Startup: hydrate uploaded custom fonts + saved multi-page chapter from IndexedDB
@@ -736,7 +790,7 @@ export function App() {
         return;
       }
 
-      await handleLoadSamplePage();
+      await loadSamplePageImmediate();
       if (!cancelled) setSessionHydrated(true);
     })();
 
@@ -1005,17 +1059,9 @@ export function App() {
     [pages.length],
   );
 
-  // Batch upload (replace chapter when uploading via toolbar Subir / Drag-Drop, or append via + Páginas)
-  const handleUploadBatchImages = useCallback(
-    async (files: File[], mode: 'replace' | 'append') => {
-      const imageFiles = sortFilesNaturally(
-        files.filter((f) => f.type.startsWith('image/')),
-      );
-      if (imageFiles.length === 0) {
-        showToast('No se encontraron archivos de imagen válidos.', 'error');
-        return;
-      }
-
+  // Batch upload (replace chapter when uploading via Archivo / Drag-Drop, or append via + Páginas)
+  const executeUploadBatchImages = useCallback(
+    async (imageFiles: File[], mode: 'replace' | 'append') => {
       try {
         const newPages: ChapterPage[] = [];
         for (const file of imageFiles) {
@@ -1069,6 +1115,34 @@ export function App() {
       }
     },
     [showToast, switchChapterSession],
+  );
+
+  const handleUploadBatchImages = useCallback(
+    async (files: File[], mode: 'replace' | 'append') => {
+      const imageFiles = sortFilesNaturally(
+        files.filter((f) => f.type.startsWith('image/')),
+      );
+      if (imageFiles.length === 0) {
+        showToast('No se encontraron archivos de imagen válidos.', 'error');
+        return;
+      }
+
+      if (mode === 'replace') {
+        requestChapterReplace(
+          `¿Reemplazar el capítulo actual por ${imageFiles.length} ${imageFiles.length === 1 ? 'imagen nueva' : 'imágenes nuevas'}?`,
+          imageFiles.length === 1
+            ? `Se abrirá "${imageFiles[0].name}" como un capítulo nuevo.`
+            : `Se abrirán ${imageFiles.length} imágenes (${imageFiles[0].name} … ${imageFiles[imageFiles.length - 1].name}) como un capítulo nuevo.`,
+          () => {
+            void executeUploadBatchImages(imageFiles, 'replace');
+          },
+        );
+        return;
+      }
+
+      await executeUploadBatchImages(imageFiles, 'append');
+    },
+    [executeUploadBatchImages, requestChapterReplace, showToast],
   );
 
   // Keyboard shortcuts (V/Esc=select, N/B=draw-bubble, P=brush, H=pan, PageUp/PageDown=pages, Ctrl+Z=undo, Delete=remove bubble)
@@ -2417,12 +2491,18 @@ export function App() {
         showToast(result.error, 'error');
         return;
       }
-      applyRestoredChapter(
-        result.session,
-        `Proyecto "${file.name}" cargado (${result.session.pages.length} págs.).`,
+      requestChapterReplace(
+        `¿Reemplazar el capítulo actual por "${file.name}"?`,
+        `El proyecto contiene ${result.session.pages.length} ${result.session.pages.length === 1 ? 'página' : 'páginas'} y sustituirá la sesión abierta.`,
+        () => {
+          applyRestoredChapter(
+            result.session,
+            `Proyecto "${file.name}" cargado (${result.session.pages.length} págs.).`,
+          );
+        },
       );
     },
-    [applyRestoredChapter, showToast],
+    [applyRestoredChapter, requestChapterReplace, showToast],
   );
 
   const handlePickColor = useCallback(
@@ -2452,6 +2532,10 @@ export function App() {
     driverRef.current?.fitToContainer();
   }, []);
 
+  const handleZoomFitWidth = useCallback(() => {
+    driverRef.current?.fitToWidth?.();
+  }, []);
+
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-zinc-950 text-zinc-100">
       <EditorToolbar
@@ -2459,6 +2543,7 @@ export function App() {
         activeProfile={activeProfile}
         onSelectProfile={setActiveProfileId}
         onOpenNewProfileModal={() => setProfileModalState({ open: true, mode: 'create' })}
+        onExportActiveProfile={() => handleExportProfileJson(activeProfile)}
         sourceLang={aiConfig.sourceLang}
         targetLang={aiConfig.targetLang}
         onChangeSourceLang={(lang) => handleChangeAIConfig({ sourceLang: lang })}
@@ -2495,20 +2580,29 @@ export function App() {
         onOpenBatchSummary={
           isNativeDetectorOcrAvailable() ? handleOpenBatchAuditSummary : undefined
         }
+        onRunCleanPage={() => void handleRunSingleStage('inpaint')}
         onRunCleanChapter={() => void executeChapterBatchClean('pending')}
         isBatchCleaningChapter={batchCleanProgress !== null}
         chapterCleanReviewCount={chapterCleanReviewCount}
         onOpenBatchCleanSummary={handleOpenBatchCleanSummary}
+        onRunTranslatePage={() => void handleRunSingleStage('translate')}
+        onRunOcrPage={() => void handleRunSingleStage('ocr')}
         onRunFullPipeline={() => void handleRunFullPipeline()}
         onOpenAIConfig={() => setAiModalOpen(true)}
         onOpenShareTester={() => setShareTesterOpen(true)}
         onUploadImages={(files) => void handleUploadBatchImages(files, 'replace')}
+        onAppendImages={(files) => void handleUploadBatchImages(files, 'append')}
         onOpenDesktopPicker={
           typeof window !== 'undefined' && window.mangaTyperDesktop?.listDir
             ? () => setDesktopPickerState({ open: true, mode: 'replace' })
             : undefined
         }
-        onLoadSamplePage={() => void handleLoadSamplePage()}
+        onOpenDesktopAppendPicker={
+          typeof window !== 'undefined' && window.mangaTyperDesktop?.listDir
+            ? () => setDesktopPickerState({ open: true, mode: 'append' })
+            : undefined
+        }
+        onLoadSamplePage={handleLoadSamplePage}
         onExportPng={() => void handleExportPng()}
         onExportChapterZip={() => void handleExportChapterZip()}
         onExportForAi={handleRequestExportForAi}
@@ -2686,6 +2780,7 @@ export function App() {
         onZoomOut={() => handleZoomBy(0.85)}
         onZoomIn={() => handleZoomBy(1.18)}
         onZoomFit={handleZoomFit}
+        onZoomFitWidth={handleZoomFitWidth}
       />
 
       <AIPipelineModal
@@ -2763,6 +2858,146 @@ export function App() {
           requestChapterBatchRead('single-reread', [pageId]);
         }}
       />
+
+      {/* Confirmation before replacing an open chapter with user's own pages or edits */}
+      {pendingChapterReplace && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md overflow-hidden rounded-xl border border-amber-500/45 bg-zinc-950 shadow-2xl">
+            <div className="border-b border-zinc-800 px-4 py-3">
+              <h3 className="text-sm font-semibold text-amber-200">
+                {pendingChapterReplace.title}
+              </h3>
+            </div>
+            <div className="space-y-2.5 p-4 text-xs text-zinc-300">
+              <p>{pendingChapterReplace.detail}</p>
+              <div className="rounded-lg border border-zinc-800 bg-zinc-900/70 p-2.5 text-[11px] text-zinc-300">
+                <div>
+                  Capítulo abierto actualmente:{' '}
+                  <strong className="text-zinc-100">
+                    {pendingChapterReplace.risk.pageCount}{' '}
+                    {pendingChapterReplace.risk.pageCount === 1 ? 'página' : 'páginas'}
+                  </strong>
+                  {pendingChapterReplace.risk.totalBubbles > 0
+                    ? ` · ${pendingChapterReplace.risk.totalBubbles} globos`
+                    : ' (sin globos aún)'}
+                </div>
+                {(pendingChapterReplace.risk.hasCleanedImages ||
+                  pendingChapterReplace.risk.hasBrushStrokes) && (
+                  <div className="mt-1 text-amber-300/90">
+                    Incluye imágenes limpiadas o retoques de pincel/clonar.
+                  </div>
+                )}
+              </div>
+              <p className="text-[11px] text-zinc-400">
+                Si quieres conservar una copia antes de cambiar de capítulo, guarda el proyecto en{' '}
+                <code className="text-zinc-200">.mtyper.json</code>.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-zinc-800 bg-zinc-950/90 px-4 py-3">
+              <button
+                type="button"
+                onClick={() => setPendingChapterReplace(null)}
+                className="rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleExportProject()}
+                className="rounded-md border border-indigo-500/45 bg-indigo-600/20 px-3 py-1.5 text-xs font-semibold text-indigo-200 transition hover:bg-indigo-600/35"
+              >
+                Guardar proyecto primero
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const action = pendingChapterReplace.onConfirm;
+                  setPendingChapterReplace(null);
+                  action();
+                }}
+                className="rounded-md bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-amber-500"
+              >
+                Reemplazar capítulo
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirmation before importing script/coordinates over existing bubbles (matched by order) */}
+      {pendingScriptImport && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md overflow-hidden rounded-xl border border-amber-500/45 bg-zinc-950 shadow-2xl">
+            <div className="border-b border-zinc-800 px-4 py-3">
+              <h3 className="text-sm font-semibold text-amber-200">
+                Confirmar importación sobre globos existentes
+              </h3>
+              <p className="mt-0.5 truncate text-[11px] text-zinc-400">
+                {pendingScriptImport.fileName}
+              </p>
+            </div>
+            <div className="space-y-2.5 p-4 text-xs text-zinc-300">
+              <div className="rounded-lg border border-amber-500/35 bg-amber-950/25 p-3 text-amber-100">
+                Los globos de este archivo se <strong>emparejan por orden</strong> dentro de cada
+                página (no por código fijo).{' '}
+                {pendingScriptImport.impact.hasCoordinatesInImport
+                  ? 'Como el archivo incluye coordenadas, los globos existentes podrían moverse o cambiar de tamaño y forma.'
+                  : 'Los textos existentes en esas posiciones se sobrescribirán si el orden cambió.'}
+              </div>
+              <ul className="space-y-1 rounded-lg border border-zinc-800 bg-zinc-900/70 p-3 text-[11px] text-zinc-300">
+                <li>
+                  • Páginas afectadas que ya tienen globos:{' '}
+                  <strong className="text-zinc-100">
+                    {pendingScriptImport.impact.affectedPagesWithExistingBubbles}
+                  </strong>
+                </li>
+                <li>
+                  • Globos existentes que se actualizarían:{' '}
+                  <strong className="text-amber-200">
+                    {pendingScriptImport.impact.existingBubblesUpdatedCount}
+                  </strong>
+                  {pendingScriptImport.impact.existingBubblesWithCoordsCount > 0
+                    ? ` (${pendingScriptImport.impact.existingBubblesWithCoordsCount} con coordenadas que pueden mover el globo)`
+                    : ''}
+                </li>
+                {pendingScriptImport.impact.newBubblesCreatedCount > 0 && (
+                  <li>
+                    • Globos nuevos que se crearían:{' '}
+                    <strong className="text-emerald-300">
+                      {pendingScriptImport.impact.newBubblesCreatedCount}
+                    </strong>
+                  </li>
+                )}
+              </ul>
+              <p className="text-[11px] text-zinc-400">
+                Consejo: si solo quieres importar traducciones sin mover globos, usa{' '}
+                <strong>Traducir → Importar respuesta de IA</strong> (empareja por código fijo{' '}
+                <code className="text-zinc-200">[MT-XXXXXX]</code>).
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2 border-t border-zinc-800 bg-zinc-950/90 px-4 py-3">
+              <button
+                type="button"
+                onClick={() => setPendingScriptImport(null)}
+                className="rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const entries = pendingScriptImport.entries;
+                  setPendingScriptImport(null);
+                  applyScriptEntriesImmediate(entries);
+                }}
+                className="rounded-md bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-amber-500"
+              >
+                Importar de todos modos
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Chapter Batch Clean Summary Modal (Failed / Legacy Review / Unsafe Mask Pages) */}
       <ChapterBatchCleanSummaryModal

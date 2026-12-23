@@ -4,6 +4,7 @@ import {
   ChevronRight,
   ImagePlus,
   Maximize2,
+  MoveHorizontal,
   Trash2,
   ZoomIn,
   ZoomOut,
@@ -24,6 +25,7 @@ interface PageNavigatorBarProps {
   onZoomOut: () => void;
   onZoomIn: () => void;
   onZoomFit: () => void;
+  onZoomFitWidth: () => void;
 }
 
 export function PageNavigatorBar({
@@ -38,6 +40,7 @@ export function PageNavigatorBar({
   onZoomOut,
   onZoomIn,
   onZoomFit,
+  onZoomFitWidth,
 }: PageNavigatorBarProps) {
   const total = pages.length;
   const activePage = pages[activePageIndex];
@@ -235,10 +238,19 @@ export function PageNavigatorBar({
           <button
             type="button"
             onClick={onZoomFit}
-            title="Ajustar página a la pantalla"
+            title="Ajustar página completa a la pantalla"
             className="rounded p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
           >
             <Maximize2 className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={onZoomFitWidth}
+            title="Ajustar al ancho (ideal para webtoons y páginas largas)"
+            className="flex items-center gap-1 rounded px-1.5 py-1 text-[10px] font-medium text-zinc-300 transition hover:bg-zinc-800 hover:text-white"
+          >
+            <MoveHorizontal className="h-3.5 w-3.5 text-indigo-400" />
+            <span className="hidden sm:inline">Ancho</span>
           </button>
         </div>
 
