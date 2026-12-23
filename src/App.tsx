@@ -21,6 +21,11 @@ import type {
 } from './core/drivers/render-driver';
 import { autoFitTextToBubble } from './core/engine/auto-fit';
 import {
+  buildAiTranslationExportTxt,
+  inspectChapterForAiExport,
+  type AiExportPrecheckReport,
+} from './core/engine/ai-script-package';
+import {
   buildChapterReadAuditSummary,
   classifyChapterPagesForBatchRead,
   mergeDetectedBubblesPreservingExisting,
@@ -178,6 +183,10 @@ export function App() {
     mode: ChapterBatchReadMode;
     targetPageIds?: string[];
   } | null>(null);
+  const [pendingAiExport, setPendingAiExport] = useState<{
+    onlyPending: boolean;
+    report: AiExportPrecheckReport;
+  } | null>(null);
   const batchCancelRef = useRef<boolean>(false);
   const batchRunningRef = useRef<boolean>(false);
   const [desktopPickerState, setDesktopPickerState] = useState<{
@@ -271,6 +280,7 @@ export function App() {
     setBatchProgress(null);
     setBatchSummary(null);
     setPendingLangWarning(null);
+    setPendingAiExport(null);
   }, []);
 
   const handleLoadSamplePage = useCallback(async () => {
@@ -385,6 +395,85 @@ export function App() {
       applyTesterConfigPayload(parsed.payload, file.name);
     },
     [applyTesterConfigPayload, showToast],
+  );
+
+  const executeExportForAi = useCallback(
+    (onlyPending: boolean) => {
+      if (pagesRef.current.length === 0) return;
+
+      const sourceLabels: Record<string, string> = {
+        auto: activeProfile.sourceLang || 'Auto',
+        ja: 'Japonés',
+        ko: 'Coreano',
+        en: 'Inglés',
+      };
+      const targetLabels: Record<string, string> = {
+        'es-neutral': 'Español (Neutro)',
+        'es-es': 'Español (España)',
+        en: 'Inglés',
+      };
+
+      const result = buildAiTranslationExportTxt(pagesRef.current, activeProfile, {
+        onlyPending,
+        sourceLangLabel: sourceLabels[aiConfig.sourceLang] ?? aiConfig.sourceLang,
+        targetLangLabel: targetLabels[aiConfig.targetLang] ?? aiConfig.targetLang,
+      });
+
+      if (result.codesChanged) {
+        pagesRef.current = result.pagesWithCodes;
+        setPages(result.pagesWithCodes);
+      }
+
+      const stem = (activeProfile.seriesTitle || activeProfile.id || 'capitulo')
+        .toLowerCase()
+        .replace(/[^a-z0-9-_]+/g, '-');
+      const suffix = onlyPending ? 'pendientes-ia' : 'para-ia';
+      downloadTextArtifact(
+        result.text,
+        `${stem}-${suffix}.txt`,
+        'text/plain;charset=utf-8',
+      );
+
+      const refNote =
+        onlyPending && result.report.referenceBubblesCount > 0
+          ? ` (+${result.report.referenceBubblesCount} referencias)`
+          : '';
+      showToast(
+        `Exportado para IA: ${result.report.totalPages} págs. · ${result.report.exportableBubblesCount} globos${refNote}.`,
+      );
+    },
+    [activeProfile, aiConfig.sourceLang, aiConfig.targetLang, showToast],
+  );
+
+  const handleRequestExportForAi = useCallback(
+    (onlyPending: boolean) => {
+      if (pagesRef.current.length === 0) {
+        showToast('No hay páginas abiertas para exportar.', 'error');
+        return;
+      }
+      const report = inspectChapterForAiExport(pagesRef.current, { onlyPending });
+      if (report.exportableBubblesCount === 0) {
+        const emptyNote =
+          report.emptyTextBubblesCount > 0
+            ? ` (${report.emptyTextBubblesCount} globos sin texto)`
+            : '';
+        showToast(
+          onlyPending
+            ? `No hay globos pendientes con texto OCR para exportar${emptyNote}.`
+            : `No hay globos con texto OCR para exportar${emptyNote}. Lee el capítulo primero.`,
+          'error',
+        );
+        return;
+      }
+
+      if (report.totalUnreadPages > 0 || report.emptyTextBubblesCount > 0) {
+        setPendingAiExport({ onlyPending, report });
+        return;
+      }
+
+      executeExportForAi(onlyPending);
+    },
+    [executeExportForAi, showToast],
   );
 
   const handleExportScript = useCallback(
@@ -1851,6 +1940,7 @@ export function App() {
         onLoadSamplePage={() => void handleLoadSamplePage()}
         onExportPng={() => void handleExportPng()}
         onExportChapterZip={() => void handleExportChapterZip()}
+        onExportForAi={handleRequestExportForAi}
         onExportScript={handleExportScript}
         onImportScript={(file) => void handleImportScript(file)}
         onExportProject={() => void handleExportProject()}
@@ -2068,6 +2158,101 @@ export function App() {
           requestChapterBatchRead('single-reread', [pageId]);
         }}
       />
+
+      {/* Pre-export Warning for Unread Pages & Empty-Text Bubbles */}
+      {pendingAiExport && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs">
+          <div className="flex max-h-[82vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-amber-500/40 bg-zinc-950 shadow-2xl">
+            <div className="border-b border-zinc-800 px-4 py-3">
+              <h3 className="text-sm font-semibold text-amber-200">
+                Aviso antes de exportar para IA ({pendingAiExport.report.totalPages} págs.)
+              </h3>
+            </div>
+
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4 text-xs text-zinc-300">
+              {pendingAiExport.report.totalUnreadPages > 0 && (
+                <div className="rounded-lg border border-amber-500/35 bg-amber-950/25 p-3">
+                  <div className="font-semibold text-amber-200">
+                    Hay {pendingAiExport.report.totalUnreadPages} página(s) sin leer completas de{' '}
+                    {pendingAiExport.report.totalPages}:
+                  </div>
+                  <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-[11px] text-amber-100/90">
+                    {pendingAiExport.report.unreadEmptyCount > 0 && (
+                      <li>{pendingAiExport.report.unreadEmptyCount} sin detectar/leer todavía</li>
+                    )}
+                    {pendingAiExport.report.failedCount > 0 && (
+                      <li>{pendingAiExport.report.failedCount} con error de lectura</li>
+                    )}
+                    {pendingAiExport.report.partialManualCount > 0 && (
+                      <li>
+                        {pendingAiExport.report.partialManualCount} con globos manuales sin leer
+                        completas
+                      </li>
+                    )}
+                  </ul>
+                </div>
+              )}
+
+              {pendingAiExport.report.emptyTextBubblesCount > 0 && (
+                <div className="rounded-lg border border-sky-500/35 bg-sky-950/20 p-3">
+                  <div className="font-semibold text-sky-200">
+                    Hay {pendingAiExport.report.emptyTextBubblesCount} globo(s) sin texto que NO se
+                    exportarán:
+                  </div>
+                  <div className="mt-1.5 max-h-36 space-y-1 overflow-y-auto pr-1 text-[11px] text-zinc-300">
+                    {pendingAiExport.report.emptyTextPages.map((ep) => (
+                      <div
+                        key={ep.pageIndex}
+                        className="flex items-center justify-between rounded border border-zinc-800/80 bg-zinc-950/70 px-2 py-1"
+                      >
+                        <span className="truncate">
+                          Pág. {ep.pageNumber} · {ep.fileName}
+                        </span>
+                        <span className="shrink-0 font-mono text-sky-300">
+                          {ep.emptyBubbleCount}{' '}
+                          {ep.emptyBubbleCount === 1 ? 'globo vacío' : 'globos vacíos'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <p className="text-[11px] text-zinc-400">
+                Se exportarán{' '}
+                <strong className="text-zinc-200">
+                  {pendingAiExport.report.exportableBubblesCount} globos
+                </strong>
+                {pendingAiExport.onlyPending && pendingAiExport.report.referenceBubblesCount > 0
+                  ? ` pendientes (más ${pendingAiExport.report.referenceBubblesCount} ya traducidos como referencia sin código)`
+                  : ''}{' '}
+                en un solo archivo <code>.txt</code>.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-zinc-800 px-4 py-3">
+              <button
+                type="button"
+                onClick={() => setPendingAiExport(null)}
+                className="rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const onlyPending = pendingAiExport.onlyPending;
+                  setPendingAiExport(null);
+                  executeExportForAi(onlyPending);
+                }}
+                className="rounded-md bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
+              >
+                Exportar de todos modos
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Pre-start Warning for Japanese / Korean Local OCR */}
       {pendingLangWarning && (

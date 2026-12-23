@@ -88,6 +88,7 @@ interface EditorToolbarProps {
   onLoadSamplePage: () => void;
   onExportPng: () => void;
   onExportChapterZip: () => void;
+  onExportForAi: (onlyPending: boolean) => void;
   onExportScript: (format: ScriptExportFormat, scope: ScriptExportScope) => void;
   onImportScript: (file: File) => void;
   onExportProject: () => void;
@@ -154,6 +155,7 @@ export function EditorToolbar({
   onLoadSamplePage,
   onExportPng,
   onExportChapterZip,
+  onExportForAi,
   onExportScript,
   onImportScript,
   onExportProject,
@@ -407,7 +409,35 @@ export function EditorToolbar({
             </button>
 
             {scriptMenuOpen && (
-              <div className="absolute right-0 z-50 mt-1.5 w-72 rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 shadow-2xl">
+              <div className="absolute right-0 z-50 mt-1.5 w-76 rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 shadow-2xl">
+                <div className="px-2 py-1 text-[10px] font-semibold tracking-wider text-indigo-300 uppercase">
+                  Traducción Externa sin API Key ({pageCount}{' '}
+                  {pageCount === 1 ? 'pág.' : 'págs.'})
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExportForAi(false);
+                    setScriptMenuOpen(false);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md border border-indigo-500/40 bg-indigo-950/35 px-2 py-1.5 text-left text-xs font-semibold text-indigo-100 hover:bg-indigo-900/45"
+                >
+                  <Sparkles className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+                  <span>Exportar para IA (.txt) — Todo el capítulo</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onExportForAi(true);
+                    setScriptMenuOpen(false);
+                  }}
+                  className="mt-1 flex w-full items-center gap-2 rounded-md border border-zinc-800 bg-zinc-900/60 px-2 py-1.5 text-left text-xs text-zinc-200 hover:bg-zinc-800"
+                >
+                  <FileText className="h-3.5 w-3.5 shrink-0 text-teal-400" />
+                  <span>Exportar para IA (.txt) — Solo pendientes</span>
+                </button>
+
+                <div className="my-1.5 border-t border-zinc-800" />
                 <div className="px-2 py-1 text-[10px] font-semibold tracking-wider text-zinc-500 uppercase">
                   Exportar Capítulo ({pageCount} {pageCount === 1 ? 'pág.' : 'págs.'})
                 </div>

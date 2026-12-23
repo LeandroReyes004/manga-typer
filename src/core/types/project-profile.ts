@@ -158,6 +158,8 @@ export interface MangaBubble {
   fontScale?: number;
   /** Optional custom text/SFX layer ID this bubble belongs to (defaults to built-in typesetting layer) */
   layerId?: string;
+  /** Stable unique code (e.g. `MT-7K4P9Q`) derived from fixed IDs for external AI export/import */
+  translationCode?: string;
   /** True when the user created, moved, resized, or edited this bubble manually (protected from batch overwrite) */
   manuallyEdited?: boolean;
   locked?: boolean;
@@ -169,6 +171,8 @@ export interface ProjectProfile {
   name: string;
   seriesTitle: string;
   description: string;
+  /** Optional translation & tone notes for the series (characters, register, honorifics) exported for AI */
+  seriesNotes?: string;
   sourceLang: string;
   targetLang: string;
   readingDirection: 'rtl' | 'ltr';
@@ -465,6 +469,9 @@ export function validateProjectProfile(input: unknown): ProfileValidationResult 
           ? input.seriesTitle.trim()
           : input.name.trim(),
       description: typeof input.description === 'string' ? input.description : '',
+      ...(typeof input.seriesNotes === 'string' && input.seriesNotes.trim()
+        ? { seriesNotes: input.seriesNotes }
+        : {}),
       sourceLang: typeof input.sourceLang === 'string' && input.sourceLang ? input.sourceLang : 'ja',
       targetLang: typeof input.targetLang === 'string' && input.targetLang ? input.targetLang : 'es',
       readingDirection: input.readingDirection === 'ltr' ? 'ltr' : 'rtl',
