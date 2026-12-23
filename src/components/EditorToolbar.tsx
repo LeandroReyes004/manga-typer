@@ -19,6 +19,7 @@ import {
   Paintbrush,
   Pipette,
   Plus,
+  Redo2,
   Save,
   ScanEye,
   ScanText,
@@ -85,6 +86,12 @@ interface EditorToolbarProps {
   onChangeBrushConfig: (patch: Partial<BrushConfig>) => void;
   onUndoBrushStroke: () => void;
   onClearBrushStrokes: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  undoLabel?: string;
+  redoLabel?: string;
+  onUndo: () => void;
+  onRedo: () => void;
   aiMode: AIPipelineMode;
   hybridOcrEngine: HybridOcrEngine;
   cloudProvider: CloudApiProvider;
@@ -164,6 +171,12 @@ export function EditorToolbar({
   onChangeBrushConfig,
   onUndoBrushStroke,
   onClearBrushStrokes,
+  canUndo,
+  canRedo,
+  undoLabel,
+  redoLabel,
+  onUndo,
+  onRedo,
   aiMode,
   hybridOcrEngine,
   cloudProvider,
@@ -219,7 +232,8 @@ export function EditorToolbar({
   const importScriptInputRef = useRef<HTMLInputElement | null>(null);
 
   const isRunning = pipelineProgress !== null;
-  const isBusy = isRunning || isBatchReadingChapter || isBatchCleaningChapter;
+  const isBatchBusy = isBatchReadingChapter || isBatchCleaningChapter;
+  const isBusy = isRunning || isBatchBusy;
 
   const MENU_CONFIG: Record<
     Exclude<OpenMenuKey, null>,
@@ -477,6 +491,42 @@ export function EditorToolbar({
                 EN
               </option>
             </select>
+          </div>
+
+          {/* Undo / Redo (Ctrl+Z / Ctrl+Y) */}
+          <div className="flex shrink-0 items-center gap-0.5 rounded-md border border-zinc-800 bg-zinc-900/90 p-0.5">
+            <button
+              type="button"
+              disabled={!canUndo || isBatchBusy}
+              onClick={onUndo}
+              aria-label="Deshacer"
+              title={
+                isBatchBusy
+                  ? 'Deshacer no disponible mientras corre un lote'
+                  : canUndo && undoLabel
+                    ? `Deshacer: ${undoLabel} (Ctrl+Z)`
+                    : 'Deshacer (Ctrl+Z)'
+              }
+              className="rounded p-1 text-zinc-300 transition hover:bg-zinc-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              <Undo2 className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={!canRedo || isBatchBusy}
+              onClick={onRedo}
+              aria-label="Rehacer"
+              title={
+                isBatchBusy
+                  ? 'Rehacer no disponible mientras corre un lote'
+                  : canRedo && redoLabel
+                    ? `Rehacer: ${redoLabel} (Ctrl+Y)`
+                    : 'Rehacer (Ctrl+Y)'
+              }
+              className="rounded p-1 text-zinc-300 transition hover:bg-zinc-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              <Redo2 className="h-3.5 w-3.5" />
+            </button>
           </div>
         </div>
 
@@ -1006,11 +1056,12 @@ export function EditorToolbar({
                 {onUndoLastAiImport && (
                   <button
                     type="button"
+                    disabled={isBatchBusy}
                     onClick={() => {
                       setOpenMenu(null);
                       onUndoLastAiImport();
                     }}
-                    className="mt-1 flex w-full items-center gap-2 rounded-md border border-amber-500/35 bg-amber-950/25 px-2 py-1.5 text-left text-xs font-medium text-amber-200 hover:bg-amber-900/35"
+                    className="mt-1 flex w-full items-center gap-2 rounded-md border border-amber-500/35 bg-amber-950/25 px-2 py-1.5 text-left text-xs font-medium text-amber-200 hover:bg-amber-900/35 disabled:opacity-40"
                   >
                     <Undo2 className="h-3.5 w-3.5 shrink-0 text-amber-400" />
                     <span>Deshacer última importación IA</span>

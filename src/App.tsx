@@ -64,6 +64,16 @@ import {
   type TranslationFailureReport,
 } from './core/engine/translation-failure-report';
 import {
+  clearHistoryState,
+  createEmptyHistoryState,
+  pruneDeletedPagesFromHistory,
+  pushHistoryStep,
+  redoHistoryStep,
+  undoHistoryStep,
+  type HistoryAiImportBubbleChange,
+  type HistoryState,
+} from './core/engine/history-manager';
+import {
   assessChapterReplaceRisk,
   inspectScriptImportImpact,
   type ChapterReplaceRiskSummary,
@@ -247,6 +257,16 @@ export function App() {
     entries: ScriptCorrectionEntry[];
     impact: ScriptImportImpactSummary;
   } | null>(null);
+  const [pendingBatchHistoryClear, setPendingBatchHistoryClear] = useState<{
+    kind: 'read' | 'clean';
+    stepCount: number;
+    onConfirm: () => void;
+  } | null>(null);
+  const [historyState, setHistoryState] = useState<HistoryState>(() =>
+    createEmptyHistoryState(chapterIdRef.current),
+  );
+  const historyRef = useRef<HistoryState>(historyState);
+  historyRef.current = historyState;
   const batchCancelRef = useRef<boolean>(false);
   const batchRunningRef = useRef<boolean>(false);
   const batchCleanCancelRef = useRef<boolean>(false);
@@ -303,21 +323,240 @@ export function App() {
   }, []);
 
   // Helper to immutably update the active page (or a specific page by ID)
-  const updatePageById = useCallback(
-    (pageId: string, updater: (page: ChapterPage) => ChapterPage) => {
-      setPages((prev) => prev.map((p) => (p.id === pageId ? updater(p) : p)));
+  const scheduleRevokeBlobUrls = useCallback((urls: string[]) => {
+    if (urls.length === 0) return;
+    if (typeof URL === 'undefined' || typeof URL.revokeObjectURL !== 'function') return;
+    window.setTimeout(() => {
+      for (const u of urls) {
+        if (u.startsWith('blob:')) {
+          URL.revokeObjectURL(u);
+        }
+      }
+    }, 1500);
+  }, []);
+
+  const commitPagesWithHistory = useCallback(
+    (
+      nextPages: ChapterPage[],
+      label: string,
+      options?: {
+        mergeKey?: string;
+        aiImportChanges?: HistoryAiImportBubbleChange[];
+      },
+    ) => {
+      const beforePages = pagesRef.current;
+      pagesRef.current = nextPages;
+      setPages(nextPages);
+
+      // Never record undo entries while a chapter-wide batch is running (protects batch results)
+      if (batchRunningRef.current || batchCleanRunningRef.current) {
+        return;
+      }
+
+      const pushed = pushHistoryStep({
+        state: historyRef.current,
+        chapterId: chapterIdRef.current,
+        label,
+        beforePages,
+        afterPages: nextPages,
+        mergeKey: options?.mergeKey,
+        aiImportChanges: options?.aiImportChanges,
+      });
+      historyRef.current = pushed.state;
+      setHistoryState(pushed.state);
+      scheduleRevokeBlobUrls(pushed.revokableBlobUrls);
     },
-    [],
+    [scheduleRevokeBlobUrls],
+  );
+
+  const updatePageById = useCallback(
+    (
+      pageId: string,
+      updater: (page: ChapterPage) => ChapterPage,
+      historyLabel?: string,
+      historyOptions?: { mergeKey?: string },
+    ) => {
+      if (historyLabel) {
+        const nextPages = pagesRef.current.map((p) => (p.id === pageId ? updater(p) : p));
+        commitPagesWithHistory(nextPages, historyLabel, historyOptions);
+        return;
+      }
+      const nextPages = pagesRef.current.map((p) => (p.id === pageId ? updater(p) : p));
+      pagesRef.current = nextPages;
+      setPages(nextPages);
+    },
+    [commitPagesWithHistory],
   );
 
   const updateActivePage = useCallback(
-    (updater: (page: ChapterPage) => ChapterPage) => {
-      setPages((prev) =>
-        prev.map((p, idx) => (idx === activePageIndex ? updater(p) : p)),
-      );
+    (
+      updater: (page: ChapterPage) => ChapterPage,
+      historyLabel?: string,
+      historyOptions?: { mergeKey?: string },
+    ) => {
+      const currentIdx = activePageIndexRef.current;
+      const targetPage = pagesRef.current[currentIdx];
+      if (!targetPage) return;
+      updatePageById(targetPage.id, updater, historyLabel, historyOptions);
     },
-    [activePageIndex],
+    [updatePageById],
   );
+
+  const clearHistoryForActiveChapter = useCallback(
+    (nextChapterId: string, livePages: ChapterPage[]) => {
+      const cleared = clearHistoryState(historyRef.current, nextChapterId, livePages);
+      historyRef.current = cleared.state;
+      setHistoryState(cleared.state);
+      scheduleRevokeBlobUrls(cleared.revokableBlobUrls);
+    },
+    [scheduleRevokeBlobUrls],
+  );
+
+  const guardBatchStartWithHistoryNotice = useCallback(
+    (kind: 'read' | 'clean', onProceed: () => void) => {
+      const stepCount =
+        historyRef.current.undoStack.length + historyRef.current.redoStack.length;
+      if (stepCount > 0) {
+        setPendingBatchHistoryClear({
+          kind,
+          stepCount,
+          onConfirm: () => {
+            clearHistoryForActiveChapter(chapterIdRef.current, pagesRef.current);
+            setLastAiImportUndo(null);
+            onProceed();
+          },
+        });
+        return;
+      }
+      clearHistoryForActiveChapter(chapterIdRef.current, pagesRef.current);
+      onProceed();
+    },
+    [clearHistoryForActiveChapter],
+  );
+
+  const handleUndo = useCallback(() => {
+    const isBatchRunning = batchRunningRef.current || batchCleanRunningRef.current;
+    if (isBatchRunning) {
+      showToast('No se puede deshacer mientras corre un lote de capítulo.', 'error');
+      return;
+    }
+    const prevPages = pagesRef.current;
+    const res = undoHistoryStep({
+      state: historyRef.current,
+      currentChapterId: chapterIdRef.current,
+      currentPages: prevPages,
+      isBatchRunning,
+    });
+    historyRef.current = res.state;
+    setHistoryState(res.state);
+
+    if (!res.applied) {
+      if (res.blockedReason === 'no-matching-pages') {
+        showToast('El paso pertenecía a una página eliminada y se omitió.');
+      }
+      return;
+    }
+
+    const inpaintChanged = res.pages.some((p, idx) => {
+      const prev = prevPages[idx];
+      return !prev || prev.inpaintedImage !== p.inpaintedImage;
+    });
+
+    pagesRef.current = res.pages;
+    setPages(res.pages);
+
+    if (res.affectedPageIds.length === 1) {
+      const nextIdx = res.pages.findIndex((p) => p.id === res.affectedPageIds[0]);
+      if (nextIdx >= 0 && nextIdx !== activePageIndexRef.current) {
+        setActivePageIndex(nextIdx);
+        setSelectedBubbleId(null);
+      }
+    }
+
+    if (inpaintChanged) {
+      const now = new Date().toISOString();
+      void saveActiveChapterToIdb({
+        version: 2,
+        chapterId: chapterIdRef.current,
+        savedAt: now,
+        chapterTitle: activeProfileRef.current.seriesTitle,
+        profileId: activeProfileRef.current.id,
+        profileSnapshot: activeProfileRef.current,
+        activePageIndex: activePageIndexRef.current,
+        pages: res.pages,
+      }).then((saveRes) => {
+        if (saveRes.ok) setSessionSavedAt(new Date(now).toLocaleTimeString());
+      });
+    }
+
+    const preservedNote =
+      res.preservedManualEditsCount > 0
+        ? ` (${res.preservedManualEditsCount} editados después se conservaron)`
+        : '';
+    showToast(`Deshecho: ${res.label ?? 'acción'}${preservedNote}.`);
+  }, [showToast]);
+
+  const handleRedo = useCallback(() => {
+    const isBatchRunning = batchRunningRef.current || batchCleanRunningRef.current;
+    if (isBatchRunning) {
+      showToast('No se puede rehacer mientras corre un lote de capítulo.', 'error');
+      return;
+    }
+    const prevPages = pagesRef.current;
+    const res = redoHistoryStep({
+      state: historyRef.current,
+      currentChapterId: chapterIdRef.current,
+      currentPages: prevPages,
+      isBatchRunning,
+    });
+    historyRef.current = res.state;
+    setHistoryState(res.state);
+
+    if (!res.applied) {
+      if (res.blockedReason === 'no-matching-pages') {
+        showToast('El paso pertenecía a una página eliminada y se omitió.');
+      }
+      return;
+    }
+
+    const inpaintChanged = res.pages.some((p, idx) => {
+      const prev = prevPages[idx];
+      return !prev || prev.inpaintedImage !== p.inpaintedImage;
+    });
+
+    pagesRef.current = res.pages;
+    setPages(res.pages);
+
+    if (res.affectedPageIds.length === 1) {
+      const nextIdx = res.pages.findIndex((p) => p.id === res.affectedPageIds[0]);
+      if (nextIdx >= 0 && nextIdx !== activePageIndexRef.current) {
+        setActivePageIndex(nextIdx);
+        setSelectedBubbleId(null);
+      }
+    }
+
+    if (inpaintChanged) {
+      const now = new Date().toISOString();
+      void saveActiveChapterToIdb({
+        version: 2,
+        chapterId: chapterIdRef.current,
+        savedAt: now,
+        chapterTitle: activeProfileRef.current.seriesTitle,
+        profileId: activeProfileRef.current.id,
+        profileSnapshot: activeProfileRef.current,
+        activePageIndex: activePageIndexRef.current,
+        pages: res.pages,
+      }).then((saveRes) => {
+        if (saveRes.ok) setSessionSavedAt(new Date(now).toLocaleTimeString());
+      });
+    }
+
+    const preservedNote =
+      res.preservedManualEditsCount > 0
+        ? ` (${res.preservedManualEditsCount} editados después se conservaron)`
+        : '';
+    showToast(`Rehecho: ${res.label ?? 'acción'}${preservedNote}.`);
+  }, [showToast]);
 
   // Keep orchestrator config synchronized
   useEffect(() => {
@@ -341,24 +580,29 @@ export function App() {
     savePersistedActiveProfileId(activeProfileId);
   }, [activeProfileId]);
 
-  const switchChapterSession = useCallback((nextChapterId: string) => {
-    batchCancelRef.current = true;
-    batchCleanCancelRef.current = true;
-    chapterIdRef.current = nextChapterId;
-    setChapterId(nextChapterId);
-    setBatchProgress(null);
-    setBatchSummary(null);
-    setBatchCleanProgress(null);
-    setBatchCleanSummary(null);
-    setPendingZipAudit(null);
-    setPendingChapterReplace(null);
-    setPendingScriptImport(null);
-    setPendingLangWarning(null);
-    setPendingAiExport(null);
-    setAiImportModalOpen(false);
-    setLastAiImportUndo(null);
-    setTranslationFailureReport(null);
-  }, []);
+  const switchChapterSession = useCallback(
+    (nextChapterId: string) => {
+      batchCancelRef.current = true;
+      batchCleanCancelRef.current = true;
+      chapterIdRef.current = nextChapterId;
+      setChapterId(nextChapterId);
+      clearHistoryForActiveChapter(nextChapterId, []);
+      setBatchProgress(null);
+      setBatchSummary(null);
+      setBatchCleanProgress(null);
+      setBatchCleanSummary(null);
+      setPendingZipAudit(null);
+      setPendingChapterReplace(null);
+      setPendingScriptImport(null);
+      setPendingBatchHistoryClear(null);
+      setPendingLangWarning(null);
+      setPendingAiExport(null);
+      setAiImportModalOpen(false);
+      setLastAiImportUndo(null);
+      setTranslationFailureReport(null);
+    },
+    [clearHistoryForActiveChapter],
+  );
 
   const requestChapterReplace = useCallback(
     (title: string, detail: string, onConfirm: () => void) => {
@@ -578,14 +822,27 @@ export function App() {
   const handleApplyAiImport = useCallback(
     (analysis: AiImportAnalysis): AiImportAppliedSummary => {
       const applied = applyAiTranslationImport(pagesRef.current, analysis);
-      pagesRef.current = applied.pages;
-      setPages(applied.pages);
-
       if (applied.appliedCount > 0) {
+        const aiImportChanges: HistoryAiImportBubbleChange[] = applied.undoRecord.entries.map(
+          (item) => ({
+            pageId: item.pageId,
+            bubbleId: item.bubbleId,
+            beforeText: item.previousTranslatedText,
+            appliedText: item.appliedTranslatedText,
+          }),
+        );
+        commitPagesWithHistory(
+          applied.pages,
+          `Importar respuesta IA (${applied.appliedCount} globos)`,
+          { aiImportChanges },
+        );
         setLastAiImportUndo({
           chapterId: chapterIdRef.current,
           record: applied.undoRecord,
         });
+      } else {
+        pagesRef.current = applied.pages;
+        setPages(applied.pages);
       }
 
       // Check every newly applied bubble for text overflow using pure auto-fit engine
@@ -639,24 +896,27 @@ export function App() {
         overflowBubbles,
       };
     },
-    [activeProfile, resolvedFonts, showToast],
+    [activeProfile, commitPagesWithHistory, resolvedFonts, showToast],
   );
 
   const handleUndoLastAiImport = useCallback(() => {
+    if (batchRunningRef.current || batchCleanRunningRef.current) {
+      showToast('No se puede deshacer mientras corre un lote de capítulo.', 'error');
+      return;
+    }
     if (!lastAiImportUndo || lastAiImportUndo.chapterId !== chapterIdRef.current) {
       showToast('No hay una importación IA reciente que deshacer en este capítulo.', 'error');
       return;
     }
     const res = undoAiTranslationImport(pagesRef.current, lastAiImportUndo.record);
-    pagesRef.current = res.pages;
-    setPages(res.pages);
+    commitPagesWithHistory(res.pages, 'Deshacer importación IA');
     setLastAiImportUndo(null);
     const preservedNote =
       res.preservedEditedCount > 0
         ? ` (${res.preservedEditedCount} editados después se conservaron)`
         : '';
     showToast(`Importación IA deshecha: ${res.revertedCount} globos restaurados${preservedNote}.`);
-  }, [lastAiImportUndo, showToast]);
+  }, [commitPagesWithHistory, lastAiImportUndo, showToast]);
 
   const handleJumpToBubble = useCallback((pageIndex: number, bubbleId: string) => {
     setActivePageIndex(pageIndex);
@@ -715,7 +975,7 @@ export function App() {
   const applyScriptEntriesImmediate = useCallback(
     (entries: ScriptCorrectionEntry[]) => {
       const applied = applyImportedScriptToPages(pagesRef.current, entries);
-      setPages(applied.pages);
+      commitPagesWithHistory(applied.pages, 'Importar guion / coordenadas');
       const parts: string[] = [];
       if (applied.createdCount > 0) {
         parts.push(`${applied.createdCount} globos colocados por coordenadas`);
@@ -728,7 +988,7 @@ export function App() {
       }
       showToast(`Guion importado: ${parts.join(' · ') || 'sin cambios'}.`);
     },
-    [showToast],
+    [commitPagesWithHistory, showToast],
   );
 
   const handleImportScript = useCallback(
@@ -917,11 +1177,14 @@ export function App() {
 
   const handleAddLayer = useCallback(
     (kind: 'brush' | 'free-text') => {
-      updateActivePage((page) => {
-        const created = createCustomLayer(kind, page.layers);
-        const nextLayers = insertCustomLayer(page.layers, created);
-        return { ...page, layers: nextLayers, activeLayerId: created.id };
-      });
+      updateActivePage(
+        (page) => {
+          const created = createCustomLayer(kind, page.layers);
+          const nextLayers = insertCustomLayer(page.layers, created);
+          return { ...page, layers: nextLayers, activeLayerId: created.id };
+        },
+        kind === 'brush' ? 'Añadir capa Pincel' : 'Añadir capa Texto Libre',
+      );
       if (kind === 'brush') {
         setToolMode('brush');
       }
@@ -936,33 +1199,39 @@ export function App() {
 
   const handleDeleteLayer = useCallback(
     (layerId: string) => {
-      updateActivePage((page) => {
-        const nextLayers = removeCustomLayer(page.layers, layerId);
-        // Reassign any bubbles that lived on a deleted custom text layer back to default typesetting
-        const nextBalloons = page.balloons.map((b) =>
-          b.layerId === layerId ? { ...b, layerId: undefined } : b,
-        );
-        const nextActive =
-          page.activeLayerId === layerId
-            ? nextLayers[nextLayers.length - 1]?.id ?? BUILTIN_LAYER_IDS.typesetting
-            : page.activeLayerId;
-        return {
-          ...page,
-          layers: nextLayers,
-          balloons: nextBalloons,
-          activeLayerId: nextActive,
-        };
-      });
+      updateActivePage(
+        (page) => {
+          const nextLayers = removeCustomLayer(page.layers, layerId);
+          // Reassign any bubbles that lived on a deleted custom text layer back to default typesetting
+          const nextBalloons = page.balloons.map((b) =>
+            b.layerId === layerId ? { ...b, layerId: undefined } : b,
+          );
+          const nextActive =
+            page.activeLayerId === layerId
+              ? nextLayers[nextLayers.length - 1]?.id ?? BUILTIN_LAYER_IDS.typesetting
+              : page.activeLayerId;
+          return {
+            ...page,
+            layers: nextLayers,
+            balloons: nextBalloons,
+            activeLayerId: nextActive,
+          };
+        },
+        'Eliminar capa',
+      );
     },
     [updateActivePage],
   );
 
   const handleMoveLayer = useCallback(
     (layerId: string, direction: 'up' | 'down') => {
-      updateActivePage((page) => ({
-        ...page,
-        layers: moveLayerOrder(page.layers, layerId, direction),
-      }));
+      updateActivePage(
+        (page) => ({
+          ...page,
+          layers: moveLayerOrder(page.layers, layerId, direction),
+        }),
+        'Reordenar capa',
+      );
     },
     [updateActivePage],
   );
@@ -972,10 +1241,15 @@ export function App() {
       layerId: string,
       patch: Partial<Omit<CanvasLayer, 'id' | 'kind' | 'builtIn'>>,
     ) => {
-      updateActivePage((page) => ({
-        ...page,
-        layers: patchLayer(page.layers, layerId, patch),
-      }));
+      const activeId = pagesRef.current[activePageIndexRef.current]?.id ?? 'p';
+      updateActivePage(
+        (page) => ({
+          ...page,
+          layers: patchLayer(page.layers, layerId, patch),
+        }),
+        'Editar capa',
+        { mergeKey: `layer:${activeId}:${layerId}` },
+      );
     },
     [updateActivePage],
   );
@@ -983,40 +1257,37 @@ export function App() {
   // Brush stroke actions scoped to the active brush layer
   const handleAddBrushStroke = useCallback(
     (stroke: BrushStroke, layerId: string) => {
-      updateActivePage((page) => ({
-        ...page,
-        layers: page.layers.map((l) =>
-          l.id === layerId && l.kind === 'brush'
-            ? { ...l, strokes: [...(l.strokes ?? []), stroke] }
-            : l,
-        ),
-      }));
+      updateActivePage(
+        (page) => ({
+          ...page,
+          layers: page.layers.map((l) =>
+            l.id === layerId && l.kind === 'brush'
+              ? { ...l, strokes: [...(l.strokes ?? []), stroke] }
+              : l,
+          ),
+        }),
+        stroke.mode === 'clone' ? 'Clonar zona' : 'Trazo de pincel',
+      );
     },
     [updateActivePage],
   );
 
   const handleUndoBrushStroke = useCallback(() => {
-    updateActivePage((page) => {
-      const target = resolveTargetBrushLayer(page.layers, page.activeLayerId);
-      if (!target || target.locked || !target.strokes?.length) return page;
-      return {
-        ...page,
-        layers: page.layers.map((l) =>
-          l.id === target.id ? { ...l, strokes: (l.strokes ?? []).slice(0, -1) } : l,
-        ),
-      };
-    });
-  }, [updateActivePage]);
+    handleUndo();
+  }, [handleUndo]);
 
   const handleClearBrushStrokes = useCallback(() => {
-    updateActivePage((page) => {
-      const target = resolveTargetBrushLayer(page.layers, page.activeLayerId);
-      if (!target || target.locked) return page;
-      return {
-        ...page,
-        layers: page.layers.map((l) => (l.id === target.id ? { ...l, strokes: [] } : l)),
-      };
-    });
+    updateActivePage(
+      (page) => {
+        const target = resolveTargetBrushLayer(page.layers, page.activeLayerId);
+        if (!target || target.locked) return page;
+        return {
+          ...page,
+          layers: page.layers.map((l) => (l.id === target.id ? { ...l, strokes: [] } : l)),
+        };
+      },
+      'Limpiar trazos de pincel',
+    );
     showToast('Trazos limpiados en la capa Pincel activa.');
   }, [updateActivePage, showToast]);
 
@@ -1043,20 +1314,31 @@ export function App() {
 
   const handleRemovePage = useCallback(
     (index: number) => {
-      if (pages.length <= 1) return;
-      setPages((prev) => {
-        const next = prev.filter((_, idx) => idx !== index);
-        revokeUnusedObjectUrls(prev, next);
-        return next;
-      });
+      const current = pagesRef.current;
+      if (current.length <= 1) return;
+      const removedPage = current[index];
+      if (!removedPage) return;
+      const next = current.filter((_, idx) => idx !== index);
+      pagesRef.current = next;
+      setPages(next);
+
+      // Prune deleted page from undo/redo history so deleted pages never cause stale steps or leaks
+      const pruned = pruneDeletedPagesFromHistory(historyRef.current, [removedPage.id], next);
+      historyRef.current = pruned.state;
+      setHistoryState(pruned.state);
+      scheduleRevokeBlobUrls(pruned.revokableBlobUrls);
+      if (removedPage.rawImage.startsWith('blob:')) {
+        scheduleRevokeBlobUrls([removedPage.rawImage]);
+      }
+
       setActivePageIndex((curr) => {
         if (curr > index) return curr - 1;
-        if (curr >= pages.length - 1) return Math.max(0, pages.length - 2);
+        if (curr >= next.length) return Math.max(0, next.length - 1);
         return curr;
       });
       setSelectedBubbleId(null);
     },
-    [pages.length],
+    [scheduleRevokeBlobUrls],
   );
 
   // Batch upload (replace chapter when uploading via Archivo / Drag-Drop, or append via + Páginas)
@@ -1145,7 +1427,7 @@ export function App() {
     [executeUploadBatchImages, requestChapterReplace, showToast],
   );
 
-  // Keyboard shortcuts (V/Esc=select, N/B=draw-bubble, P=brush, H=pan, PageUp/PageDown=pages, Ctrl+Z=undo, Delete=remove bubble)
+  // Keyboard shortcuts (V/Esc=select, N/B=draw-bubble, P=brush, H=pan, PageUp/PageDown=pages, Ctrl+Z/Y=undo/redo, Delete=remove bubble)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -1153,13 +1435,23 @@ export function App() {
         target &&
         (target.tagName === 'INPUT' ||
           target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT');
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
       if (inEditable) return;
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        handleUndoBrushStroke();
-        return;
+      const key = e.key.toLowerCase();
+
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        if (key === 'z' && !e.shiftKey) {
+          e.preventDefault();
+          handleUndo();
+          return;
+        }
+        if (key === 'y' || (key === 'z' && e.shiftKey)) {
+          e.preventDefault();
+          handleRedo();
+          return;
+        }
       }
 
       if (e.key === 'PageUp') {
@@ -1175,7 +1467,6 @@ export function App() {
         return;
       }
 
-      const key = e.key.toLowerCase();
       if (key === 'v' || key === 'escape') setToolMode('select');
       else if (key === 'n' || key === 'b') setToolMode('draw-bubble');
       else if (key === 'p') setToolMode('brush');
@@ -1183,17 +1474,20 @@ export function App() {
       else if (key === 'i') setToolMode('eyedropper');
       else if (key === 'h') setToolMode('pan');
       else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedBubbleId) {
-        updateActivePage((page) => ({
-          ...page,
-          balloons: page.balloons.filter((b) => b.id !== selectedBubbleId),
-        }));
+        updateActivePage(
+          (page) => ({
+            ...page,
+            balloons: page.balloons.filter((b) => b.id !== selectedBubbleId),
+          }),
+          'Borrar globo',
+        );
         setSelectedBubbleId(null);
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedBubbleId, pages.length, handleUndoBrushStroke, updateActivePage]);
+  }, [selectedBubbleId, pages.length, handleUndo, handleRedo, updateActivePage]);
 
   // Run pure core auto-fit engine across active page's bubbles
   const renderedBubbles: RenderedBubblePayload[] = useMemo(() => {
@@ -1235,12 +1529,15 @@ export function App() {
 
   const handleUpdateBubbleBox = useCallback(
     (id: string, nextBox: BoundingBox) => {
-      updateActivePage((page) => ({
-        ...page,
-        balloons: page.balloons.map((b) =>
-          b.id === id ? { ...b, bbox: nextBox, manuallyEdited: true } : b,
-        ),
-      }));
+      updateActivePage(
+        (page) => ({
+          ...page,
+          balloons: page.balloons.map((b) =>
+            b.id === id ? { ...b, bbox: nextBox, manuallyEdited: true } : b,
+          ),
+        }),
+        'Mover / ajustar globo',
+      );
     },
     [updateActivePage],
   );
@@ -1265,10 +1562,14 @@ export function App() {
         visible: true,
       };
 
-      updatePageById(pageId, (page) => ({
-        ...page,
-        balloons: [...page.balloons, created],
-      }));
+      updatePageById(
+        pageId,
+        (page) => ({
+          ...page,
+          balloons: [...page.balloons, created],
+        }),
+        'Crear globo',
+      );
       setSelectedBubbleId(id);
 
       if (autoOcrOnDraw && baseImage && baseImageDataUrl) {
@@ -1366,44 +1667,62 @@ export function App() {
 
   const handleUpdateBubble = useCallback(
     (id: string, patch: Partial<MangaBubble>) => {
-      updateActivePage((page) => ({
-        ...page,
-        balloons: page.balloons.map((b) =>
-          b.id === id ? { ...b, ...patch, manuallyEdited: true } : b,
-        ),
-      }));
+      const activeId = pagesRef.current[activePageIndexRef.current]?.id ?? 'p';
+      const label =
+        patch.translatedText !== undefined || patch.sourceText !== undefined
+          ? 'Editar texto de globo'
+          : 'Editar estilo de globo';
+      updateActivePage(
+        (page) => ({
+          ...page,
+          balloons: page.balloons.map((b) =>
+            b.id === id ? { ...b, ...patch, manuallyEdited: true } : b,
+          ),
+        }),
+        label,
+        { mergeKey: `bubble:${activeId}:${id}:${label}` },
+      );
     },
     [updateActivePage],
   );
 
   const handleToggleBubbleVisible = useCallback(
     (id: string) => {
-      updateActivePage((page) => ({
-        ...page,
-        balloons: page.balloons.map((b) =>
-          b.id === id ? { ...b, visible: b.visible === false } : b,
-        ),
-      }));
+      updateActivePage(
+        (page) => ({
+          ...page,
+          balloons: page.balloons.map((b) =>
+            b.id === id ? { ...b, visible: b.visible === false } : b,
+          ),
+        }),
+        'Mostrar / ocultar globo',
+      );
     },
     [updateActivePage],
   );
 
   const handleToggleBubbleLocked = useCallback(
     (id: string) => {
-      updateActivePage((page) => ({
-        ...page,
-        balloons: page.balloons.map((b) => (b.id === id ? { ...b, locked: !b.locked } : b)),
-      }));
+      updateActivePage(
+        (page) => ({
+          ...page,
+          balloons: page.balloons.map((b) => (b.id === id ? { ...b, locked: !b.locked } : b)),
+        }),
+        'Bloquear / desbloquear globo',
+      );
     },
     [updateActivePage],
   );
 
   const handleDeleteBubble = useCallback(
     (id: string) => {
-      updateActivePage((page) => ({
-        ...page,
-        balloons: page.balloons.filter((b) => b.id !== id),
-      }));
+      updateActivePage(
+        (page) => ({
+          ...page,
+          balloons: page.balloons.filter((b) => b.id !== id),
+        }),
+        'Borrar globo',
+      );
       setSelectedBubbleId((curr) => (curr === id ? null : curr));
     },
     [updateActivePage],
@@ -1602,7 +1921,7 @@ export function App() {
       const updatedPagesSnapshot = pagesRef.current.map((page) =>
         page.id === pageId ? applyPipelinePage(page) : page,
       );
-      updatePageById(pageId, applyPipelinePage);
+      updatePageById(pageId, applyPipelinePage, 'Todo en esta página');
       setSelectedBubbleId(nextBubbles[0]?.id ?? null);
       setToolMode('select');
 
@@ -1678,16 +1997,20 @@ export function App() {
         );
       if (chapterIdRef.current !== runChapterId) return;
 
-      updatePageById(pageId, (page) => {
-        const { merged } = mergeDetectedBubblesPreservingExisting(page.balloons, detected);
-        return {
-          ...page,
-          balloons: merged,
-          isSamplePage: false,
-          ocrReadStatus: 'done',
-          ocrReadError: undefined,
-        };
-      });
+      updatePageById(
+        pageId,
+        (page) => {
+          const { merged } = mergeDetectedBubblesPreservingExisting(page.balloons, detected);
+          return {
+            ...page,
+            balloons: merged,
+            isSamplePage: false,
+            ocrReadStatus: 'done',
+            ocrReadError: undefined,
+          };
+        },
+        'Auto-Detectar página',
+      );
 
       if (detected.length === 0) {
         showToast('Página marcada como leída (0 regiones detectadas con los filtros actuales).');
@@ -1855,9 +2178,16 @@ export function App() {
         return;
       }
 
-      void executeChapterBatchRead(mode, targetPageIds);
+      guardBatchStartWithHistoryNotice('read', () => {
+        void executeChapterBatchRead(mode, targetPageIds);
+      });
     },
-    [activeProfile.sourceLang, aiConfig.sourceLang, executeChapterBatchRead],
+    [
+      activeProfile.sourceLang,
+      aiConfig.sourceLang,
+      executeChapterBatchRead,
+      guardBatchStartWithHistoryNotice,
+    ],
   );
 
   const handleCancelChapterBatchRead = useCallback(() => {
@@ -2060,6 +2390,22 @@ export function App() {
     [showToast],
   );
 
+  const requestChapterBatchClean = useCallback(
+    (mode: ChapterBatchCleanMode, targetPageIds?: string[]) => {
+      if (
+        batchCleanRunningRef.current ||
+        batchRunningRef.current ||
+        pagesRef.current.length === 0
+      ) {
+        return;
+      }
+      guardBatchStartWithHistoryNotice('clean', () => {
+        void executeChapterBatchClean(mode, targetPageIds);
+      });
+    },
+    [executeChapterBatchClean, guardBatchStartWithHistoryNotice],
+  );
+
   const handleCancelChapterBatchClean = useCallback(() => {
     batchCleanCancelRef.current = true;
     setBatchCleanProgress((prev) => (prev ? { ...prev, cancelling: true } : prev));
@@ -2127,42 +2473,46 @@ export function App() {
         );
         const skippedUnsafe = orchestratorRef.current.getLastSkippedUnsafeBubbleIds();
         const compactInpaintSrc = dataUrlToCompactImageSrc(cleanedUrl);
-        updatePageById(pageId, (page) => {
-          const isLegacyUnknown =
-            page.inpaintedImage !== null && page.cleanedBubbleIds === undefined;
-          if (skippedUnsafe.length > 0) {
-            const nextUnsafe = Array.from(
-              new Set([...(page.cleanSkippedUnsafeIds ?? []), ...skippedUnsafe]),
-            );
-            return {
+        updatePageById(
+          pageId,
+          (page) => {
+            const isLegacyUnknown =
+              page.inpaintedImage !== null && page.cleanedBubbleIds === undefined;
+            if (skippedUnsafe.length > 0) {
+              const nextUnsafe = Array.from(
+                new Set([...(page.cleanSkippedUnsafeIds ?? []), ...skippedUnsafe]),
+              );
+              return {
+                ...page,
+                inpaintedImage: compactInpaintSrc,
+                cleanSkippedUnsafeIds: nextUnsafe,
+              };
+            }
+            if (isLegacyUnknown) {
+              // Preserve legacy "por revisar" status because other pre-existing bubbles remain unknown
+              return {
+                ...page,
+                inpaintedImage: compactInpaintSrc,
+                cleanStatus: 'review',
+              };
+            }
+            const nextCleanedIds = mergeCleanedBubbleIds(page.cleanedBubbleIds, [bubble.id], false);
+            const nextUnsafe = (page.cleanSkippedUnsafeIds ?? []).filter((id) => id !== bubble.id);
+            const nextPage: ChapterPage = {
               ...page,
               inpaintedImage: compactInpaintSrc,
-              cleanSkippedUnsafeIds: nextUnsafe,
+              cleanedBubbleIds: nextCleanedIds,
+              cleanError: undefined,
+              cleanSkippedUnsafeIds: nextUnsafe.length > 0 ? nextUnsafe : undefined,
             };
-          }
-          if (isLegacyUnknown) {
-            // Preserve legacy "por revisar" status because other pre-existing bubbles remain unknown
+            const nextAssessment = assessPageCleanState(nextPage);
             return {
-              ...page,
-              inpaintedImage: compactInpaintSrc,
-              cleanStatus: 'review',
+              ...nextPage,
+              cleanStatus: nextAssessment.state === 'no-bubbles' ? 'done' : nextAssessment.state,
             };
-          }
-          const nextCleanedIds = mergeCleanedBubbleIds(page.cleanedBubbleIds, [bubble.id], false);
-          const nextUnsafe = (page.cleanSkippedUnsafeIds ?? []).filter((id) => id !== bubble.id);
-          const nextPage: ChapterPage = {
-            ...page,
-            inpaintedImage: compactInpaintSrc,
-            cleanedBubbleIds: nextCleanedIds,
-            cleanError: undefined,
-            cleanSkippedUnsafeIds: nextUnsafe.length > 0 ? nextUnsafe : undefined,
-          };
-          const nextAssessment = assessPageCleanState(nextPage);
-          return {
-            ...nextPage,
-            cleanStatus: nextAssessment.state === 'no-bubbles' ? 'done' : nextAssessment.state,
-          };
-        });
+          },
+          'Limpiar globo',
+        );
         if (skippedUnsafe.length > 0) {
           showToast(
             'No se pudo crear una máscara segura para este globo; no se limpió para no borrar el marco/fondo.',
@@ -2226,13 +2576,17 @@ export function App() {
           }
           return;
         }
-        updatePageById(pageId, (page) => ({
-          ...page,
-          balloons: page.balloons.map((b) => {
-            const patch = patches.get(b.id);
-            return patch ? { ...b, ...patch } : b;
+        updatePageById(
+          pageId,
+          (page) => ({
+            ...page,
+            balloons: page.balloons.map((b) => {
+              const patch = patches.get(b.id);
+              return patch ? { ...b, ...patch } : b;
+            }),
           }),
-        }));
+          'Releer con Gemini',
+        );
         showToast(
           `Gemini releyó ${patches.size} globo${patches.size === 1 ? '' : 's'} correctamente.`,
         );
@@ -2275,7 +2629,7 @@ export function App() {
             (ev) => setPipelineProgress(ev),
             isSamplePage,
           );
-          updatePageById(pageId, (page) => ({ ...page, balloons: detected }));
+          updatePageById(pageId, (page) => ({ ...page, balloons: detected }), 'Leer OCR en página');
           setSelectedBubbleId(detected[0]?.id ?? null);
           showToast(`OCR procesó ${detected.length} globos.`);
         } else if (stage === 'inpaint') {
@@ -2297,20 +2651,24 @@ export function App() {
             .map((b) => b.id)
             .filter((id) => !skippedUnsafeSet.has(id));
           const compactInpaintSrc = dataUrlToCompactImageSrc(cleanedUrl);
-          updatePageById(pageId, (page) => {
-            const nextPage: ChapterPage = {
-              ...page,
-              inpaintedImage: compactInpaintSrc,
-              cleanedBubbleIds: cleanedIds,
-              cleanError: undefined,
-              cleanSkippedUnsafeIds: skippedUnsafe.length > 0 ? skippedUnsafe : undefined,
-            };
-            const nextAssessment = assessPageCleanState(nextPage);
-            return {
-              ...nextPage,
-              cleanStatus: nextAssessment.state === 'no-bubbles' ? 'done' : nextAssessment.state,
-            };
-          });
+          updatePageById(
+            pageId,
+            (page) => {
+              const nextPage: ChapterPage = {
+                ...page,
+                inpaintedImage: compactInpaintSrc,
+                cleanedBubbleIds: cleanedIds,
+                cleanError: undefined,
+                cleanSkippedUnsafeIds: skippedUnsafe.length > 0 ? skippedUnsafe : undefined,
+              };
+              const nextAssessment = assessPageCleanState(nextPage);
+              return {
+                ...nextPage,
+                cleanStatus: nextAssessment.state === 'no-bubbles' ? 'done' : nextAssessment.state,
+              };
+            },
+            'Limpiar página',
+          );
           if (skippedUnsafe.length > 0) {
             const unsafeNums = skippedUnsafe
               .map((sid) => {
@@ -2348,7 +2706,7 @@ export function App() {
           const updatedPagesSnapshot = pagesRef.current.map((page) =>
             page.id === pageId ? { ...page, balloons: translated } : page,
           );
-          updatePageById(pageId, (page) => ({ ...page, balloons: translated }));
+          updatePageById(pageId, (page) => ({ ...page, balloons: translated }), 'Traducir página');
 
           if (aiConfig.mode !== 'local-demo') {
             const partialReport = buildTranslationFailureReport({
@@ -2561,6 +2919,12 @@ export function App() {
         onChangeBrushConfig={handleChangeBrushConfig}
         onUndoBrushStroke={handleUndoBrushStroke}
         onClearBrushStrokes={handleClearBrushStrokes}
+        canUndo={historyState.undoStack.length > 0}
+        canRedo={historyState.redoStack.length > 0}
+        undoLabel={historyState.undoStack[historyState.undoStack.length - 1]?.label}
+        redoLabel={historyState.redoStack[historyState.redoStack.length - 1]?.label}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
         aiMode={aiConfig.mode}
         hybridOcrEngine={aiConfig.hybridOcrEngine}
         cloudProvider={aiConfig.cloudProvider}
@@ -2584,7 +2948,7 @@ export function App() {
         chapterUnreadSummaryCount={chapterReviewCount}
         onOpenBatchSummary={handleOpenBatchAuditSummary}
         onRunCleanPage={() => void handleRunSingleStage('inpaint')}
-        onRunCleanChapter={() => void executeChapterBatchClean('pending')}
+        onRunCleanChapter={() => requestChapterBatchClean('pending')}
         isBatchCleaningChapter={batchCleanProgress !== null}
         chapterCleanReviewCount={chapterCleanReviewCount}
         onOpenBatchCleanSummary={handleOpenBatchCleanSummary}
@@ -3010,12 +3374,12 @@ export function App() {
         onSelectPage={handleSelectPage}
         onRetryFailed={(ids) => {
           setBatchCleanSummary(null);
-          void executeChapterBatchClean('retry-failed', ids);
+          requestChapterBatchClean('retry-failed', ids);
         }}
         onMarkLegacyPageClean={handleMarkLegacyPageClean}
         onRecleanSinglePage={(pageId) => {
           setBatchCleanSummary(null);
-          void executeChapterBatchClean('single-reclean', [pageId]);
+          requestChapterBatchClean('single-reclean', [pageId]);
         }}
       />
 
@@ -3026,7 +3390,7 @@ export function App() {
         onSelectPage={handleSelectPage}
         onCleanPending={() => {
           setPendingZipAudit(null);
-          void executeChapterBatchClean('pending');
+          requestChapterBatchClean('pending');
         }}
         onExportPendingForAi={() => {
           setPendingZipAudit(null);
@@ -3189,11 +3553,63 @@ export function App() {
                 onClick={() => {
                   const req = pendingLangWarning;
                   setPendingLangWarning(null);
-                  void executeChapterBatchRead(req.mode, req.targetPageIds);
+                  guardBatchStartWithHistoryNotice('read', () => {
+                    void executeChapterBatchRead(req.mode, req.targetPageIds);
+                  });
                 }}
                 className="rounded-md bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500"
               >
                 Continuar de todos modos
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Pre-batch Confirmation when Undo/Redo History Will Be Cleared */}
+      {pendingBatchHistoryClear && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md overflow-hidden rounded-xl border border-amber-500/45 bg-zinc-950 shadow-2xl">
+            <div className="border-b border-zinc-800 px-4 py-3">
+              <h3 className="text-sm font-semibold text-amber-200">
+                Aviso: se vaciará el historial de Deshacer/Rehacer
+              </h3>
+            </div>
+            <div className="space-y-2 p-4 text-xs leading-relaxed text-zinc-300">
+              <p>
+                Al iniciar{' '}
+                <strong>
+                  {pendingBatchHistoryClear.kind === 'read'
+                    ? 'Detectar y leer todo el capítulo'
+                    : 'Limpiar todo el capítulo'}
+                </strong>{' '}
+                se vaciará el historial actual ({pendingBatchHistoryClear.stepCount}{' '}
+                {pendingBatchHistoryClear.stepCount === 1 ? 'paso' : 'pasos'}) para que deshacer
+                acciones anteriores nunca pueda borrar los resultados del lote.
+              </p>
+              <p className="text-[11px] text-zinc-400">
+                Mientras el lote esté trabajando, Deshacer/Rehacer permanecerá desactivado. Tus
+                cambios actuales ya están guardados en el capítulo.
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2 border-t border-zinc-800 bg-zinc-950/90 px-4 py-3">
+              <button
+                type="button"
+                onClick={() => setPendingBatchHistoryClear(null)}
+                className="rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const proceed = pendingBatchHistoryClear.onConfirm;
+                  setPendingBatchHistoryClear(null);
+                  proceed();
+                }}
+                className="rounded-md bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-amber-500"
+              >
+                Vaciar historial y continuar
               </button>
             </div>
           </div>
